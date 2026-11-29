@@ -163,12 +163,16 @@ function extractStructuredProductData(block) {
     || block.match(/\(Reg\.\s*\$?([\d.,]+)/i);
   const originalPrice = originalMatch?.[1] ? `$${originalMatch[1].replace(/,/g, '')}` : null;
 
-  const codeMatch = block.match(/(?:^|\n)\s*(?:(?:Promo|Coupon|Discount)\s+)?Code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/im)
-    || block.match(/\b\d{1,2}\s*%\s*off\s+(?:with\s+)?code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/i)
-    || block.match(/\b(?:with|use|apply|enter)\s+code\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\]?\b/i);
-  const invalidCodes = new Set(['RATIO', 'PRICE', 'DATE', 'END', 'START', 'DEAL', 'CODE', 'PROMO', 'AMAZON']);
-  const codeCandidate = codeMatch?.[1]?.toUpperCase() || null;
-  const discountCode = codeCandidate && !invalidCodes.has(codeCandidate) ? codeCandidate : null;
+  const codeCandidates = [...block.matchAll(/(?:^|\\n)\\s*(?:(?:(?:Promo|Coupon|Discount)\\s+)?Code|(?:with|use|apply|enter)\\s+code)\\s*[:：=\\-]?\\s*\\[?([A-Z0-9]{4,20})\\]?\\b/ig)]
+    .map(match => match[1].toUpperCase())
+    .filter(code => !new Set(['RATIO','PRICE','DATE','END','START','DEAL','CODE','PROMO','AMAZON']).has(code));
+  const inlineCodeCandidates = [...block.matchAll(/\\b\\d{1,2}\\s*%\\s*off\\s+(?:with\\s+)?code\\s*[:：=\\-]\\s*\\[?([A-Z0-9]{4,20})\\]?\\b/ig)]
+    .map(match => match[1].toUpperCase());
+  const allCodeCandidates = [...new Set([...codeCandidates, ...inlineCodeCandidates])];
+  // A block with multiple different codes is ambiguous. Never attach the
+  // first code to the wrong product; leave it pending for manual review.
+  const discountCode = allCodeCandidates.length === 1 ? allCodeCandidates[0] : null;
+  const ambiguousCode = allCodeCandidates.length > 1;
 
   const urls = extractAmazonUrls(block);
   // Prefer the direct product URL when a block includes both a /dp/ link and
