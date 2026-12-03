@@ -615,7 +615,8 @@ function livePayload(payload) {
   const cutoff = now - AMAZON_PUBLIC_WINDOW_MS;
   return {
     ...payload,
-    deals: (payload.deals || []).filter(deal => !isRestrictedContent(deal) && {
+    deals: (payload.deals || []).filter(deal => {
+      if (isRestrictedContent(deal)) return false;
       const expiry = new Date(deal.expiresOn).getTime();
       if (deal.expiresOn && Number.isFinite(expiry) && expiry < now) return false;
       // Seller records are governed by expiresOn, not the Amazon import window.
