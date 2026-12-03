@@ -76,12 +76,12 @@ async function fetchWalmartMeta(url) {
     const image = decodeImageUrl(
       html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i)?.[1]
       || html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)/i)?.[1]
-      || html.match(/"imageUrl"\\s*:\\s*"([^"]+)/i)?.[1]
-      || html.match(/"thumbnailUrl"\\s*:\\s*"([^"]+)/i)?.[1]
-      || html.match(/https?:\/\/(?:i5\\.)?walmartimages\\.com\\/[^"'\\s\\\\]+/i)?.[0]
+      || html.match(/"imageUrl"\s*:\s*"([^"]+)/i)?.[1]
+      || html.match(/"thumbnailUrl"\s*:\s*"([^"]+)/i)?.[1]
+      || html.match(/https?:\/\/(?:i5\.)?walmartimages\.com\/[^"'\s\\]+/i)?.[0]
     );
     const title = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i)?.[1]
-      || html.match(/<title[^>]*>\\s*([^<]+?)\\s*<\\/title>/i)?.[1]?.trim()
+      || html.match(/<title[^>]*>\s*([^<]+?)\s*<\/title>/i)?.[1]?.trim()
       || null;
     return { title, image };
   } catch (error) {
