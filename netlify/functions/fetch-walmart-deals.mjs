@@ -49,9 +49,9 @@ function firstImageUrl(...candidates) {
   while (values.length) {
     const value = values.shift();
     if (typeof value === "string") {
-      let url = value.trim().replace(/&amp;/gi, "&").replace(/\\\\\\//g, "/");
+      let url = value.trim().replace(/&amp;/gi, "&").replace(/\\\//g, "/");
       if (url.startsWith("//")) url = "https:" + url;
-      if (/^https?:\\/\\//i.test(url) && !/(?:pixel|tracking|transparent|sprite)/i.test(url)) return url;
+      if (/^https?:\/\//i.test(url) && !/(?:pixel|tracking|transparent|sprite)/i.test(url)) return url;
     } else if (Array.isArray(value)) values.push(...value);
     else if (value && typeof value === "object") keys.forEach((key) => values.push(value[key]));
   }
