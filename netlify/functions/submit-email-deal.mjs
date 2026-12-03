@@ -163,10 +163,10 @@ function extractStructuredProductData(block) {
     || block.match(/\(Reg\.\s*\$?([\d.,]+)/i);
   const originalPrice = originalMatch?.[1] ? `$${originalMatch[1].replace(/,/g, '')}` : null;
 
-  const codeCandidates = [...block.matchAll(/(?:^|\\n)\\s*(?:(?:(?:Promo|Coupon|Discount)\\s+)?Code|(?:with|use|apply|enter)\\s+code)\\s*[:：=\\-]?\\s*\\[?([A-Z0-9]{4,20})\\]?\\b/ig)]
+  const codeCandidates = [...block.matchAll(/(?:^|\n)\s*(?:(?:(?:Promo|Coupon|Discount)\s+)?Code|(?:with|use|apply|enter)\s+code)\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\b\]?/gi)]
     .map(match => match[1].toUpperCase())
     .filter(code => !new Set(['RATIO','PRICE','DATE','END','START','DEAL','CODE','PROMO','AMAZON']).has(code));
-  const inlineCodeCandidates = [...block.matchAll(/\\b\\d{1,2}\\s*%\\s*off\\s+(?:with\\s+)?code\\s*[:：=\\-]\\s*\\[?([A-Z0-9]{4,20})\\]?\\b/ig)]
+  const inlineCodeCandidates = [...block.matchAll(/\b\d{1,2}\s*%\s*off\s+(?:with\s+)?code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\b\]?/gi)]
     .map(match => match[1].toUpperCase());
   const allCodeCandidates = [...new Set([...codeCandidates, ...inlineCodeCandidates])];
   // A block with multiple different codes is ambiguous. Never attach the
