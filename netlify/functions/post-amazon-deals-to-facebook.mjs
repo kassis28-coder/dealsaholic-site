@@ -97,13 +97,54 @@ function buildCaption(deal, style = 0) {
     : text + footer;
 }
 
-function validateDeal(deal) {
-  if (!deal.title) return false;
-  if (!deal.url) return false;
-  if (!deal.image) return false;
-  if (!deal.discountPercent || deal.discountPercent < 20) return false;
-  if (deal.needsReview) return false;
+function moneyCents(value) {
+  const text = String(value ?? "").trim();
+  if (!/^\$?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text)) return null;
+  const n = Number(text.replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+}
+
+function promoCode(deal) {
+  const code = String(deal.discountCode || deal.promoCode || deal.code || "").trim();
+  return code.toLowerCase() === "none" ? "" : code;
+}
+
+function validAmazonUrl(deal) {
+  try {
+    const url = new URL(deal.url);
+    const asin = String(deal.asin || "").toUpperCase();
+    return url.protocol === "https:" && /^(?:www\.)?amazon\.com$/i.test(url.hostname) &&
+      /^[A-Z0-9]{10}$/.test(asin) &&
+      new RegExp("/(?:dp|gp/product)/" + asin + "(?:/|$)", "i").test(url.pathname) &&
+      url.searchParams.get("tag") === (process.env.AMAZON_PARTNER_TAG || "daholic-20");
+  } catch { return false; }
+}
+
+function validateDeal(deal, now = Date.now()) {
+  if (!deal.title || !deal.image || !validAmazonUrl(deal) || deal.needsReview) return false;
+  const age = now - Date.parse(deal.fetchedAt);
+  if (!Number.isFinite(age) || age < 0 || age > 3 * 60 * 60 * 1000) return false;
+  if (deal.expiresOn && !(Date.parse(deal.expiresOn) > now)) return false;
+  const price = moneyCents(deal.price);
+  const original = moneyCents(deal.originalPrice);
+  const discount = Number(deal.discountPercent);
+  if (price === null || original === null || original <= price || !Number.isFinite(discount) ||
+      discount < 20 || discount >= 80 || Math.abs(discount - Math.round((1 - price / original) * 100)) > 2) return false;
+  // Checkout-only offers need a different verification flow; do not advertise
+  // a price that may depend on an untested promotional code.
+  if (promoCode(deal)) return false;
+  try { if (new URL(deal.image).protocol !== "https:") return false; } catch { return false; }
   return true;
+}
+
+function matchesPublicDeal(deal, current) {
+  return Boolean(current && validateDeal(current) &&
+    String(current.asin).toUpperCase() === String(deal.asin).toUpperCase() &&
+    current.title === deal.title && current.image === deal.image &&
+    moneyCents(current.price) === moneyCents(deal.price) &&
+    moneyCents(current.originalPrice) === moneyCents(deal.originalPrice) &&
+    Number(current.discountPercent) === Number(deal.discountPercent) &&
+    promoCode(current) === promoCode(deal));
 }
 
 async function alreadyPosted(deal, pageId, token) {
@@ -214,6 +255,19 @@ export default async () => {
     );
   }
 
+  // Read the same public catalog shoppers see, once per existing hourly run.
+  // If unavailable, fail closed instead of posting an unconfirmed offer.
+  let publicByAsin;
+  try {
+    const response = await fetch("https://deals-aholic.com/api/deals", { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error("Public catalog HTTP " + response.status);
+    const payload = await response.json();
+    if (!Array.isArray(payload.deals)) throw new Error("Invalid public catalog");
+    publicByAsin = new Map(payload.deals.filter(d => d.asin).map(d => [String(d.asin).toUpperCase(), d]));
+  } catch (error) {
+    console.warn("[Deal accuracy] Public catalog unavailable:", error.message);
+    return Response.json({ success: false, skipped: "Public deal verification unavailable" }, { status: 503 });
+  }
   const store = getStore("amazon-facebook-posts");
 
   // Distributed lock — prevent duplicate runs
@@ -239,7 +293,7 @@ export default async () => {
   // cannot be sent to the other page in a later run.
   const targets = [];
   for (const deal of data.deals) {
-    if (!validateDeal(deal)) continue;
+    if (!validateDeal(deal) || !matchesPublicDeal(deal, publicByAsin.get(String(deal.asin).toUpperCase()))) continue;
 
     const key = deal.asin || deal.url || deal.title;
     if (posted.includes(key)) continue;
@@ -270,6 +324,7 @@ export default async () => {
   const results = [];
 
   for (const [dealIndex, deal] of targets.entries()) {
+    if (!validateDeal(deal)) continue;
     const joylinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
     if (!joylinkUrl) {
       console.warn(`[JoyLink] Deeplink unavailable for ${deal.asin || deal.url}; using raw Amazon URL.`);
