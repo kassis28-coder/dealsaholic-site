@@ -91,6 +91,36 @@ function extractAmazonUrls(text) {
   return urls;
 }
 
+// In this seller layout, Name follows the offer fields. Splitting on Name
+// would assign the next numbered offer's fields to the previous product.
+function splitTrailingNameOffers(text) {
+  const matches = [...text.matchAll(/^[ \t]*(?:\[image:[^\]\r\n]*\][ \t]*)*#\d{1,3}[ \t]+(?=\S)[^\r\n]*/gim)];
+  const blocks = matches.map((match, i) => text.slice(
+    match.index + match[0].length, matches[i + 1]?.index ?? text.length
+  ).trim());
+  const examples = blocks.filter(block => {
+    const url = block.search(/^Link[ \t]*[:：][ \t]*https?:\/\//im);
+    const name = block.search(/^(?:Product[ \t]*)?Name[ \t]*[:：]/im);
+    return url >= 0 && name > url && /^(?:Discount|Sale|Deal)[ \t]+Price[ \t]*[:：]/im.test(block);
+  });
+  return examples.length >= 2 || (examples.length && /^Creator Connection ID[ \t]*:/im.test(text))
+    ? blocks : null;
+}
+
+function parsePacificExpiration(value) {
+  // Accept both 12h and 24h timestamps. Some feeds append PM to 23:59;
+  // a 24h-only hour already determines the time.
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ \t]+|-)(\d{1,2}):(\d{2})(?::(\d{2}))?[ \t]*(AM|PM)?[ \t]*(PST|PDT)$/i.exec(value.trim());
+  if (!match) return null;
+  const [, y, m, d, hour, minute, second = '0', period, zone] = match;
+  let h = Number(hour);
+  if (h > 23 || Number(minute) > 59 || Number(second) > 59) return null;
+  if (period && h >= 1 && h <= 12) h = h % 12 + (period.toUpperCase() === 'PM' ? 12 : 0);
+  const local = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), h, Number(minute), Number(second)));
+  if (local.getUTCFullYear() !== Number(y) || local.getUTCMonth() !== Number(m) - 1 || local.getUTCDate() !== Number(d)) return null;
+  return new Date(local.getTime() + (zone.toUpperCase() === 'PDT' ? 7 : 8) * 3600000).toISOString();
+}
+
 function splitProductBlocks(text) {
   const patterns = [
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
@@ -126,8 +156,9 @@ function cleanProductTitle(title) {
     .trim();
 }
 
-function extractStructuredProductData(block) {
-  const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+function extractStructuredProductData(block, trailingName = false) {
+  const allLines = block.split(/\r?\n/).map(line => line.trim());
+  const lines = trailingName ? allLines : allLines.filter(Boolean);
   let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
@@ -141,6 +172,7 @@ function extractStructuredProductData(block) {
       .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
+      if (trailingName && (!line || /^(?:\[image:|[-_]{3,}|Creator Connection\b|CC Commission\b|Promotional stocks\b|(?:Start|End|Discount)\s*[:：])/i.test(line))) break;
       if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
       titleLines.push(line);
     }
@@ -698,7 +730,8 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
   const cdnImages = extractCdnImages(imageSource);
   const combined = rawHtml + '\n' + (plainText || '') + '\n' + (emailText || '');
   const structuredText = plainText || emailText || htmlToTextWithLines(rawHtml);
-  const blocks = splitProductBlocks(structuredText);
+  const trailingNameBlocks = splitTrailingNameOffers(structuredText);
+  const blocks = trailingNameBlocks || splitProductBlocks(structuredText);
   const blockedAdultUrls = new Set();
   const drafts = [];
   const seenKeys = new Set();
@@ -715,7 +748,15 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         for (const url of extractAmazonUrls(block)) blockedAdultUrls.add(canonicalAmazonUrl(url));
         continue;
       }
-      const fields = extractStructuredProductData(block);
+      const fields = extractStructuredProductData(block, Boolean(trailingNameBlocks));
+      if (trailingNameBlocks) {
+        const uniqueUrls = new Set(extractAmazonUrls(block).map(canonicalAmazonUrl));
+        const names = [...block.matchAll(/^(?:Product[ \t]*)?Name[ \t]*[:：]/gim)];
+        const endDates = [...block.matchAll(/^[ \t]*(?:Code[ \t]+)?End(?:[ \t]+(?:Date|Day|Time))?[ \t]*[:：][ \t]*([^\r\n]+)/gim)];
+        if (uniqueUrls.size !== 1 || names.length !== 1 || endDates.length !== 1) continue;
+        fields.expirationDate = parsePacificExpiration(endDates[0][1]);
+        if (!fields.expirationDate) continue;
+      }
       if (!fields.isProductBlock || !fields.amazonUrl) continue;
       const asin = fields.asin || await resolveAsin(fields.amazonUrl);
       const dedupKeys = getDedupKeys({ ...fields, asin });
@@ -730,7 +771,8 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
         expirationDate: fields.expirationDate || null,
-        imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
+        imageUrl:       trailingNameBlocks ? null : extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
+        ...(trailingNameBlocks ? { requireVerifiedTitle: true } : {}),
       });
     }
     structuredCount = drafts.length;
@@ -894,7 +936,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const titleMatch = meta.title && title
     ? titleMatchScore(title, meta.title)
     : 0;
-  if (!draft.asin || !title || (meta.title && titleMatch < 0.5)) {
+  if (!draft.asin || !title || (draft.requireVerifiedTitle && !meta.title) || (meta.title && titleMatch < 0.5)) {
     reviewIssues.push('title/product match could not be verified');
   }
 
