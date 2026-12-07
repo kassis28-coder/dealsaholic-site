@@ -48,3 +48,45 @@ test('expired email offers are not reimported during replay', () => {
     dealPrice: '$13.99', discountCode: 'ZAAKHX4C', expirationDate: '2020-09-30T23:59:00Z' };
   assert.deepEqual(validateDraft(draft, 0).issues, ['deal has expired']);
 });
+
+const numberedOffer = ({number, title, name, code, asin, price, end, prefix = ''}) =>
+  `${prefix}#${number} ${title}
+Creator Connection ID: CAMPAIGN${number}
+CC Commission Rate: 10%
+Original Price: 29.99
+Discount Price: ${price}
+Code: ${code}
+End: ${end}
+Link: https://www.amazon.com/dp/${asin}
+Name: ${name}`;
+
+const offerA = {number: 16, title:'Off the Shoulder Sweatshirt', name:'LASLULU Off the Shoulder Sweatshirt', code:'EXAMPLE16', asin:'B000000016', price:'16.79', end:'2026-12-11 11:59:59 PM PST'};
+const offerB = {number: 17, title:'Peplum Cinched Waist', name:'PINKMSTYLE Peplum Blouse\nLong Sleeve', code:'EXAMPLE17', asin:'B000000017', price:'15.98', end:'2026-12-9 11:59 PM PST', prefix:'[image: photo.png] [image: photo.png]'};
+
+test('numbered offers with trailing names keep title, ASIN, coupon, prices and Pacific expiry together', async () => {
+  const text = [numberedOffer(offerA), numberedOffer(offerB), '[image: tracker] footer'].join('\r\n');
+  const html = '<img src="https://m.media-amazon.com/images/I/example.jpg"><a href="https://www.amazon.com/dp/B000000017">Peplum</a>';
+  const { drafts } = await extractAllProducts(html, text, '');
+  assert.deepEqual(drafts.map(d => [d.productName, d.asin, d.discountCode, d.dealPrice, d.originalPrice, d.expirationDate]), [
+    ['LASLULU Off the Shoulder Sweatshirt', offerA.asin, offerA.code, '$16.79', '$29.99', '2026-12-12T07:59:59.000Z'],
+    ['PINKMSTYLE Peplum Blouse Long Sleeve', offerB.asin, offerB.code, '$15.98', '$29.99', '2026-12-10T07:59:00.000Z'],
+  ]);
+  assert.ok(drafts.every(d => d.imageUrl === null && d.requireVerifiedTitle));
+});
+
+test('accepts the feed’s 24-hour time with redundant PM and attached PDT', async () => {
+  const { drafts } = await extractAllProducts('', [
+    numberedOffer({...offerA, end: '2026-12-31 23:59:00 PM PST'}),
+    numberedOffer({...offerB, end: '2026-12-31-23:59PDT'}),
+  ].join('\n'), '');
+  assert.deepEqual(drafts.map(d => d.expirationDate), ['2027-01-01T07:59:00.000Z','2027-01-01T06:59:00.000Z']);
+});
+
+test('an invalid expiry or competing Amazon URL cannot produce a publishable coded offer', async () => {
+  const { drafts } = await extractAllProducts('', [
+    numberedOffer({...offerA, end:'2026-02-30 23:59 PST'}),
+    numberedOffer(offerB) + '\nhttps://www.amazon.com/dp/B000000099',
+  ].join('\n'), '');
+  assert.equal(drafts.length, 3);
+  assert.ok(drafts.every(d => !d.discountCode && !validateDraft(d, 0).valid));
+});
