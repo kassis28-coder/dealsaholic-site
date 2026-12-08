@@ -43,6 +43,10 @@ export function dealCategory(deal: Deal) {
 
 export function retailerName(deal: Deal) {
   const explicit = String(deal.storeType || '').trim().toLowerCase();
+  const normalizedExplicit = explicit.replace(/[-_ ]/g, '');
+  if (normalizedExplicit.includes('walmart')) return 'Walmart';
+  if (normalizedExplicit.includes('amazon')) return 'Amazon';
+  if (normalizedExplicit.includes('target')) return 'Target';
   if (explicit && explicit !== 'other') {
     if (explicit === 'amazon') return 'Amazon';
     if (explicit === 'walmart') return 'Walmart';

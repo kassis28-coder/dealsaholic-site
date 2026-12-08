@@ -13,7 +13,6 @@ const PUBLIC_FEED_CACHE_KEY = "latest-deduped-v6";
 
 // Retain the rotating Amazon inventory long enough to build a complete catalog.
 const AMAZON_PUBLIC_WINDOW_MS = Number(process.env.DEALS_PUBLIC_AMAZON_WINDOW_HOURS || 168) * 60 * 60 * 1000;
-const MAX_PUBLIC_AMAZON_DEALS = Number(process.env.DEALS_MAX_PUBLIC_AMAZON_DEALS || 3000);
 
 // The homepage only renders a handful of cards. Sending the complete public
 // catalog (currently thousands of seller submissions) delays first paint on
@@ -199,8 +198,13 @@ function dealTimestamp(deal) {
 
 function publicStoreOf(deal) {
   const store = String(deal.storeType || deal.store || "").toLowerCase();
+  const normalizedStore = store.replace(/[-_ ]/g, "");
   const url = String(deal.url || deal.productUrl || "").toLowerCase();
-  if (store === "walmart" || url.includes("walmart.com") || url.includes("goto.walmart.com")) return "walmart";
+  if (normalizedStore.includes("walmart") || url.includes("walmart.com") || url.includes("goto.walmart.com")) return "walmart";
+  if (normalizedStore.includes("amazon") || url.includes("amazon.")) return "amazon";
+  if (normalizedStore.includes("target") || url.includes("target.com") || url.includes("goto.target.")) return "target";
+  if (normalizedStore.includes("temu") || url.includes("temu.com")) return "temu";
+  if (normalizedStore.includes("mavely") || url.includes("mavely")) return "mavely";
   return store && store !== "other" ? store : "amazon";
 }
 
@@ -393,8 +397,10 @@ async function getApprovedSellerDeals() {
         }
 
         const storedUrl =
-          record.productUrl ||
+          // `url` is the canonical affiliate URL. `productUrl` is retained
+          // only as the original retailer URL for review/auditing.
           record.url ||
+          record.productUrl ||
           "";
 
         const urlAsin =
@@ -561,10 +567,7 @@ async function buildPublicFeed(
           )
       )
 
-      .slice(
-        0,
-        MAX_PUBLIC_AMAZON_DEALS
-      );
+      ;
 
   const allDeals = [
     ...sellerDeals,

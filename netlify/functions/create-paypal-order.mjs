@@ -14,10 +14,10 @@ const CLIENT_SECRET = process.env.PAYPAL_CLIENT_SECRET;
 const PAYPAL_API = "https://api-m.paypal.com";
 const SITE_URL = "https://strong-moonbeam-b8d8e4.netlify.app";
 
-const ADULT_PRODUCT_RE = /\b(?:adult\s+(?:toy|novelty|product)|sex(?:ual)?\s+(?:toy|aid|product)|vibrators?|dildos?|masturbators?|mastubators?|masturbation|male\s+enhancement|penis\s+(?:pump|ring)|cock\s+ring|butt\s+plug|anal\s+(?:plug|toy|beads)|bondage\s+(?:gear|kit|toy)|erotic\s+(?:toy|massager)|love\s+doll)\b/i;
+const ADULT_PRODUCT_RE_LEGACY = /\b(?:adult\s+(?:toy|novelty|product)|sex(?:ual)?\s+(?:toy|aid|product)|vibrators?|dildos?|masturbators?|mastubators?|masturbation|male\s+enhancement|penis\s+(?:pump|ring)|cock\s+ring|butt\s+plug|anal\s+(?:plug|toy|beads)|bondage\s+(?:gear|kit|toy)|erotic\s+(?:toy|massager)|love\s+doll)\b/i;
 
-function isAdultProduct(value) {
-  return ADULT_PRODUCT_RE.test(String(value || ""));
+function isAdultProductLegacy(value) {
+  return ADULT_PRODUCT_RE_LEGACY.test(String(value || ""));
 }
 
 const PACKAGES = {
@@ -25,6 +25,12 @@ const PACKAGES = {
   five: { posts: 5, amount: "12.00", label: "5 Posts" },
   ten: { posts: 10, amount: "25.00", label: "10 Posts" },
 };
+
+const ADULT_PRODUCT_RE = /\b(?:adult\s+(?:toy|novelty|product)|sex(?:ual)?\s+(?:toy|aid|product)|vibrators?|dildos?|masturbators?|mastubators?|masturbation|male\s+enhancement|penis\s+(?:pump|ring)|cock\s+ring|butt\s+plug|anal\s+(?:plug|toy|beads)|bondage\s+(?:gear|kit|toy)|erotic\s+(?:toy|massager)|love\s+doll)\b/i;
+
+function isAdultProduct(value) {
+  return ADULT_PRODUCT_RE.test(String(value || ""));
+}
 
 async function getAccessToken() {
   const auth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");

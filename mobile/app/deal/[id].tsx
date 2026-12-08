@@ -10,6 +10,7 @@ import { useDeals } from '@/context/deals-context';
 import { CommunityPanel } from '@/components/community-panel';
 import { openAffiliateDeal } from '@/services/deals';
 import { retailerName, shareUrl } from '@/types/deal';
+import { trackEvent } from '@/services/analytics';
 
 export default function DealDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -66,7 +67,7 @@ export default function DealDetailsScreen() {
     <View style={styles.topline}><Text style={styles.retailer}>{retailer}</Text>{!!deal.discountPercent && <Text style={styles.discount}>{deal.discountPercent}% OFF</Text>}</View>
     <Text style={styles.title}>{deal.title}</Text>
     <View style={styles.priceRow}><Text style={styles.price}>{String(deal.price || 'See retailer')}</Text>{!!deal.originalPrice && <Text style={styles.original}>{String(deal.originalPrice)}</Text>}</View>
-    {!!deal.discountCode && <Pressable style={styles.code} onPress={async () => { await Clipboard.setStringAsync(deal.discountCode!); Alert.alert('Promo code copied', deal.discountCode!); }}>
+    {!!deal.discountCode && <Pressable style={styles.code} onPress={async () => { await Clipboard.setStringAsync(deal.discountCode!); await trackEvent('promo_code_copy', { retailer, deal_id: String(deal.id || deal.asin || '') }); Alert.alert('Promo code copied', deal.discountCode!); }}>
       <Text style={styles.codeLabel}>PROMO CODE</Text><Text style={styles.codeValue}>{deal.discountCode}</Text><Text style={styles.codeHelp}>Tap to copy</Text>
     </Pressable>}
     {!!deal.discountCode && <Pressable disabled={reporting || reported} style={styles.reportCode} onPress={reportExpiredCode}>

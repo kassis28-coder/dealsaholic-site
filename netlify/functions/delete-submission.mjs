@@ -29,6 +29,7 @@ export default async (req, context) => {
     } catch (e) { index = []; }
     index = index.filter(id => id !== submissionId);
     await store.setJSON("index", index);
+    await getStore("public-deals-cache").delete("latest-deduped-v5").catch(() => {});
 
     return new Response(JSON.stringify({ success: true }), {
       status: 200,

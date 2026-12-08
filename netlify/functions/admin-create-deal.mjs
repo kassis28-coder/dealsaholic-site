@@ -48,6 +48,20 @@ function buildAffiliateUrl(url, store) {
       if (asin) return `https://www.amazon.com/dp/${asin}?tag=${PARTNER_TAG}`;
       return url.includes("tag=") ? url : `${url}${url.includes("?") ? "&" : "?"}tag=${PARTNER_TAG}`;
     }
+    case "walmart_affiliate":
+    case "walmart":
+      return /goto\.walmart\./i.test(url)
+        ? url
+        : `${WALMART_AFFILIATE}${encodeURIComponent(url)}`;
+    case "target_affiliate":
+    case "target":
+      if (/goto\.target\.|target\.sjv\.io/i.test(url)) return url;
+      return TARGET_AFFILIATE ? `${TARGET_AFFILIATE}${encodeURIComponent(url)}` : url;
+    case "temu_affiliate":
+    case "temu":
+      return /temuaffiliateprogram\.pxf\.io/i.test(url)
+        ? url
+        : `${TEMU_AFFILIATE}${encodeURIComponent(url)}`;
     default:
       return url;
   }
@@ -347,6 +361,7 @@ export default async (req, context) => {
     } catch (e) { index = []; }
     index.unshift(id);
     await blobStore.setJSON("index", index);
+    await getStore("public-deals-cache").delete("latest-deduped-v5").catch(() => {});
 
     // ✅ NEW: Add to queue for Telegram/Facebook posting
     // Only queue if we have all required info

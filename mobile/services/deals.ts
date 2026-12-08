@@ -1,15 +1,28 @@
 import * as Linking from 'expo-linking';
 import { Deal } from '@/types/deal';
+import { trackEvent } from '@/services/analytics';
 
 export const API_BASE = 'https://deals-aholic.com';
 const AMAZON_FALLBACK_TAG = 'daholic-20';
 const WALMART_IMPACT_PREFIX = 'https://goto.walmart.com/c/1788825/1398372/16662?u=';
 
 export async function fetchDeals(signal?: AbortSignal): Promise<Deal[]> {
-  const response = await fetch(`${API_BASE}/api/deals`, { signal });
-  if (!response.ok) throw new Error(`Deals request failed (${response.status})`);
-  const payload = await response.json();
-  return Array.isArray(payload) ? payload : payload.deals || [];
+  const controller = new AbortController();
+  // Give the live catalog enough time to arrive on slower mobile networks.
+  // The timeout prevents an endless spinner without cutting off normal loads.
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  const forwardAbort = () => controller.abort();
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  try {
+    const response = await fetch(`${API_BASE}/api/deals`, { signal: controller.signal });
+    if (!response.ok) throw new Error(`Deals request failed (${response.status})`);
+    const payload = await response.json();
+    const deals = Array.isArray(payload) ? payload : payload.deals || [];
+    return deals.filter((deal: Deal) => deal && deal.title && deal.url);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', forwardAbort);
+  }
 }
 
 export async function openAffiliateDeal(deal: Deal) {
@@ -17,6 +30,11 @@ export async function openAffiliateDeal(deal: Deal) {
   const isAmazon = /amazon\./i.test(deal.url) || String(deal.storeType).toLowerCase() === 'amazon';
   const isWalmart = /walmart\./i.test(deal.url) || String(deal.storeType).toLowerCase() === 'walmart';
   const isTarget = /(?:^|\.)target\.com/i.test(safeHostname(deal.url)) || String(deal.storeType).toLowerCase() === 'target';
+  await trackEvent('affiliate_click', {
+    retailer: isAmazon ? 'amazon' : isWalmart ? 'walmart' : isTarget ? 'target' : String(deal.storeType || 'other').toLowerCase(),
+    deal_id: String(deal.id || deal.asin || ''),
+    has_promo_code: Boolean(deal.discountCode),
+  });
 
   if (isWalmart) {
     const trackedUrl = /goto\.walmart\.com\/c\/1788825\//i.test(deal.url)

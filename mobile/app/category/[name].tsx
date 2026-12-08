@@ -1,29 +1,42 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useMemo, useState } from 'react';
 import { ScreenState } from '@/components/screen-state';
 import { colors } from '@/constants/colors';
 import { useDeals } from '@/context/deals-context';
 import { Deal, dealCategory, dealKey, retailerName } from '@/types/deal';
+
+const getNow = () => Date.now();
 
 export default function CategoryDealsScreen() {
   const params = useLocalSearchParams<{ name: string; title?: string }>();
   const category = String(params.name || '');
   const title = String(params.title || 'Category Deals');
   const { deals, refreshing, refresh } = useDeals();
+  const [query, setQuery] = useState('');
+  const now = getNow();
   const amazonDeals = deals.filter((deal) => retailerName(deal) === 'Amazon');
-  const items = category === 'hot'
+  const categoryItems = category === 'hot'
     ? deals
     : category === 'promo'
       ? amazonDeals.filter((deal) => Boolean(deal.discountCode?.trim()))
     : category === 'ending'
       ? amazonDeals.filter((deal) => {
           if (!deal.expiresOn) return false;
-          const remaining = new Date(deal.expiresOn).getTime() - Date.now();
+          const remaining = new Date(deal.expiresOn).getTime() - now;
           return remaining > 0 && remaining <= 48 * 60 * 60 * 1000;
         }).sort((a, b) => new Date(a.expiresOn || 0).getTime() - new Date(b.expiresOn || 0).getTime())
       : amazonDeals.filter((deal) => dealCategory(deal) === category);
+  const items = useMemo(() => {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return categoryItems;
+    return categoryItems.filter((deal) => {
+      const text = `${deal.title} ${retailerName(deal)} ${dealCategory(deal)} ${deal.discountCode || ''}`.toLowerCase();
+      return terms.every((term) => text.includes(term));
+    });
+  }, [categoryItems, query]);
 
   return <>
     <Stack.Screen options={{ title }} />
@@ -33,8 +46,25 @@ export default function CategoryDealsScreen() {
       renderItem={({ item }) => <CategoryDealRow deal={item} />}
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.orange} />}
-      ListHeaderComponent={<View style={styles.header}><Text style={styles.title}>{title}</Text><Text style={styles.count}>{items.length.toLocaleString()} available deals</Text></View>}
-      ListEmptyComponent={<ScreenState title="No deals in this category" message="Pull down to refresh and check again." />}
+      ListHeaderComponent={<View style={styles.header}>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.count}>{items.length.toLocaleString()} available deals</Text>
+        <View style={styles.searchWrap}>
+          <Ionicons name="search" size={19} color={colors.muted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search in this category"
+            placeholderTextColor={colors.muted}
+            style={styles.searchInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+          />
+        </View>
+      </View>}
+      ListEmptyComponent={<ScreenState title={query.trim() ? 'No matching deals' : 'No deals in this category'} message={query.trim() ? 'Try another product or retailer.' : 'Pull down to refresh and check again.'} />}
     />
   </>;
 }
@@ -67,6 +97,8 @@ const styles = StyleSheet.create({
   header: { marginBottom: 14 },
   title: { color: colors.ink, fontSize: 27, fontWeight: '900' },
   count: { color: colors.muted, fontSize: 13, marginTop: 5 },
+  searchWrap: { height: 50, marginTop: 14, paddingHorizontal: 14, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 9, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
+  searchInput: { flex: 1, color: colors.ink, fontSize: 15 },
   dealRow: { flexDirection: 'row', gap: 13, paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: colors.line, backgroundColor: colors.card },
   pressed: { opacity: 0.8 },
   imageWrap: { width: 132, height: 142, borderRadius: 13, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },

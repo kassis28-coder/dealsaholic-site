@@ -50,6 +50,7 @@ export default async (req) => {
     record.reviewedAt = new Date().toISOString();
 
     await store.setJSON(submissionId, record);
+    await getStore("public-deals-cache").delete("latest-deduped-v5").catch(() => {});
 
     return new Response(JSON.stringify({ ok: true, status: record.status }), {
       headers: { "Content-Type": "application/json" },

@@ -2,16 +2,16 @@
   "expo": {
     "name": "Deals-aholic",
     "slug": "deals-aholic",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Fresh online deals, promo codes, and price drops in one place.",
     "orientation": "portrait",
     "icon": "./assets/images/deals-aholic-icon-v2.png",
     "scheme": "dealsaholic",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.dealsaholic.app",
+      "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -21,9 +21,9 @@
         "backgroundColor": "#090909",
         "foregroundImage": "./assets/images/deals-aholic-icon-v2.png"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.dealsaholic.app"
+      "package": "com.dealsaholic.app",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "output": "static",
@@ -31,6 +31,7 @@
     },
     "plugins": [
       "expo-router",
+      "@react-native-firebase/app",
       "expo-notifications",
       [
         "expo-splash-screen",

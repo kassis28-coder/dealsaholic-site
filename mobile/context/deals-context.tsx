@@ -17,7 +17,7 @@ type DealsContextValue = {
 };
 
 const FAVORITES_KEY = 'deals-aholic:favorites';
-const FEED_REFRESH_MS = 15 * 60 * 1000;
+const FEED_REFRESH_MS = 5 * 60 * 1000;
 const DealsContext = createContext<DealsContextValue | null>(null);
 
 export function DealsProvider({ children }: PropsWithChildren) {
@@ -48,7 +48,7 @@ export function DealsProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
-    load('initial');
+    const initialLoad = setTimeout(() => { void load('initial'); }, 0);
     AsyncStorage.getItem(FAVORITES_KEY).then((stored) => {
       if (stored) setFavorites(new Set(JSON.parse(stored)));
     }).catch(() => undefined);
@@ -58,6 +58,7 @@ export function DealsProvider({ children }: PropsWithChildren) {
       if (state === 'active' && Date.now() - lastLoadedAt.current >= FEED_REFRESH_MS) load('background');
     });
     return () => {
+      clearTimeout(initialLoad);
       clearInterval(interval);
       appStateSubscription.remove();
     };

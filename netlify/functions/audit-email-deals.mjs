@@ -40,6 +40,21 @@ function extractAmazonPageImage(html) {
   return /^https:\/\//i.test(image) ? image : null;
 }
 
+function extractAmazonPageImageLegacy(html) {
+  const source = String(html || '')
+    .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"')
+    .replace(/\\u0026/gi, '&').replace(/\\u003d/gi, '=').replace(/\\\//g, '/');
+  const candidates = [
+    source.match(/<img[^>]+id=["']landingImage["'][^>]+data-old-hires=["']([^"']+)/i)?.[1],
+    source.match(/<img[^>]+id=["']landingImage["'][^>]+src=["']([^"']+)/i)?.[1],
+    source.match(/["'](?:hiRes|large|mainUrl|thumb)["']\s*:\s*["'](https?:\/\/[^"']+)/i)?.[1],
+    source.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i)?.[1],
+    source.match(/https?:\/\/(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|images\.amazon\.com|ecx\.images-amazon\.com)\/images\/I\/[A-Za-z0-9%._-]+/i)?.[0],
+  ];
+  const image = decodeImageUrl(candidates.find(Boolean));
+  return /^https:\/\//i.test(image) ? image : null;
+}
+
 async function fetchAmazonMeta(asin) {
   if (!asin) return {};
   try {

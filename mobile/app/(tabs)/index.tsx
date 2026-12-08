@@ -29,6 +29,8 @@ const FEATURED_CATEGORIES = [
   { value: 'toys', title: 'Toys & Games', subtitle: 'Fun for less', emoji: '🧸', color: '#238BE6' },
   { value: 'sports', title: 'Sports & Outdoors', subtitle: 'Move more, spend less', emoji: '🏋️', color: '#149B83' },
 ] as const;
+const HOME_PREVIEW_LIMIT = 40;
+const getNow = () => Date.now();
 
 function matchesSearchTerm(searchText: string, term: string) {
   if (['men', 'man', 'mens'].includes(term)) {
@@ -45,12 +47,13 @@ export default function DealsScreen() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
   const [category, setCategory] = useState('all');
+  const now = getNow();
 
   const filtered = useMemo(() => deals.filter((deal) => {
     const retailer = retailerName(deal);
     const retailerMatch = filter === 'All' || (filter === 'Other' ? !['Amazon', 'Walmart', 'Target'].includes(retailer) : retailer === filter);
     const categoryMatch = category === 'all' || (retailer === 'Amazon' && dealCategory(deal) === category);
-    const searchText = `${deal.title} ${retailer} ${dealCategory(deal)} ${deal.discountCode || ''}`.toLowerCase();
+    const searchText = `${deal.title} ${retailer} ${dealCategory(deal)} ${deal.discountCode || ''} ${deal.storeType || ''} ${deal.source || ''} ${deal.url || ''} ${deal.price || ''}`.toLowerCase();
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const textMatch = !terms.length || terms.every((term) => matchesSearchTerm(searchText, term));
     return retailerMatch && categoryMatch && textMatch;
@@ -77,11 +80,16 @@ export default function DealsScreen() {
   if (loading) return <ScreenState loading title="Finding today's best deals…" />;
 
   const showDiscoveryShelves = !query.trim() && filter === 'All' && category === 'all';
+  const isSearching = Boolean(query.trim());
   const amazonDeals = deals.filter((deal) => retailerName(deal) === 'Amazon');
   const promoDeals = amazonDeals.filter((deal) => Boolean(deal.discountCode?.trim()));
+  // Keep the two discovery shelves distinct: promo-code deals belong only in
+  // Promo Codes, while Today's Deals shows regular offers first.
+  const promoKeys = new Set(promoDeals.map((deal) => deal.id || deal.asin || deal.url));
+  const todaysDeals = deals.filter((deal) => !promoKeys.has(deal.id || deal.asin || deal.url));
   const endingSoonDeals = amazonDeals.filter((deal) => {
     if (!deal.expiresOn) return false;
-    const remaining = new Date(deal.expiresOn).getTime() - Date.now();
+    const remaining = new Date(deal.expiresOn).getTime() - now;
     return remaining > 0 && remaining <= 48 * 60 * 60 * 1000;
   }).sort((a, b) => new Date(a.expiresOn || 0).getTime() - new Date(b.expiresOn || 0).getTime());
   const blackFridayDeals = deals.filter((deal) => ['Amazon', 'Walmart'].includes(retailerName(deal))).slice(0, 20);
@@ -129,6 +137,24 @@ export default function DealsScreen() {
         <TextInput value={query} onChangeText={updateQuery} placeholder="Search deals or retailers" placeholderTextColor={colors.muted} style={styles.searchInput} autoCapitalize="none" returnKeyType="search" clearButtonMode="while-editing" />
         {!!query && <Pressable onPress={() => setQuery('')}><Ionicons name="close-circle" size={20} color={colors.muted} /></Pressable>}
       </View>
+      <View style={styles.filters}>{FILTERS.map((item) => <Pressable key={item} onPress={() => selectRetailer(item)} style={[styles.filter, item === filter && styles.filterActive]}><Text style={[styles.filterText, item === filter && styles.filterTextActive]}>{item}</Text></Pressable>)}</View>
+      {isSearching && <View style={styles.searchResults}>
+        <Text style={styles.count}>{filtered.length.toLocaleString()} matching deals</Text>
+        {filtered.length ? filtered.slice(0, HOME_PREVIEW_LIMIT).map((deal, index) => <CategoryDealRow key={deal.id || deal.asin || `${deal.url}-${index}`} deal={deal} />) : <ScreenState title="No deals found" message="Try another product or retailer." />}
+      </View>}
+      {!isSearching && <>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel="Shop my Instagram posts"
+        style={styles.instagramBanner}
+        onPress={() => Linking.openURL('https://deals-aholic.us')}>
+        <View style={styles.instagramCopy}>
+          <Text style={styles.instagramEyebrow}>FEATURED ON INSTAGRAM</Text>
+          <Text style={styles.instagramTitle}>Shop my Instagram posts</Text>
+          <Text style={styles.instagramText}>See the latest deals I’m sharing on Instagram.</Text>
+        </View>
+        <View style={styles.instagramButton}><Text style={styles.instagramButtonText}>Shop the posts →</Text></View>
+      </Pressable>
       <Pressable
         accessibilityRole="link"
         accessibilityLabel="Shop my Instagram posts"
@@ -164,8 +190,9 @@ export default function DealsScreen() {
         </View>
         <View style={styles.telegramButton}><Text style={styles.telegramButtonText}>Join</Text><Ionicons name="chevron-forward" size={15} color="#168AC2" /></View>
       </Pressable>
+      </>}
       {showDiscoveryShelves && <>
-        <DealShelf title="🔥 Today's Deals" deals={deals.slice(0, 12)} viewAll="hot" />
+        <DealShelf title="🔥 Today's Deals" deals={todaysDeals.slice(0, 12)} viewAll="hot" />
         {!!promoDeals.length && <DealShelf title="🏷️ Promo Codes" deals={promoDeals.slice(0, 12)} viewAll="promo" />}
         {!!endingSoonDeals.length && <DealShelf title="⏰ Ending Soon" deals={endingSoonDeals.slice(0, 12)} viewAll="ending" />}
         <View style={styles.exploreHeader}>
@@ -191,18 +218,21 @@ export default function DealsScreen() {
           <View style={styles.shopPill}><Text style={styles.shopPillText}>View all deals →</Text></View>
         </Pressable>)}
       </ScrollView>
-      <View style={styles.filters}>{FILTERS.map((item) => <Pressable key={item} onPress={() => selectRetailer(item)} style={[styles.filter, item === filter && styles.filterActive]}><Text style={[styles.filterText, item === filter && styles.filterTextActive]}>{item}</Text></Pressable>)}</View>
-      <Text style={styles.categoryLabel}>AMAZON CATEGORIES</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categories}>
+      {!isSearching && <Text style={styles.categoryLabel}>AMAZON CATEGORIES</Text>}
+      {!isSearching && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categories}>
         {CATEGORIES.map(([value, label]) => <Pressable key={value} onPress={() => selectCategory(value)} style={[styles.category, value === category && styles.categoryActive]}><Text style={[styles.categoryText, value === category && styles.categoryTextActive]}>{label}</Text></Pressable>)}
-      </ScrollView>
+      </ScrollView>}
       {!!error && <Text style={styles.error}>{error}</Text>}
       {showDiscoveryShelves ? <>
-        <View style={styles.exploreList}>{deals.slice(12, 22).map((deal, index) => <CategoryDealRow key={deal.id || deal.asin || `${deal.url}-${index}`} deal={deal} />)}</View>
+        {/* Keep the home screen virtual-free and responsive. Category screens use
+            FlatList for the complete collection, so the full catalog remains
+            available without mounting thousands of cards at once. */}
+        <View style={styles.exploreList}>{deals.slice(12, 24).map((deal, index) => <CategoryDealRow key={deal.id || deal.asin || `${deal.url}-${index}`} deal={deal} />)}</View>
       </> : <>
         <Text style={styles.count}>{filtered.length.toLocaleString()} deals</Text>
         {filtered.length ? <View style={styles.exploreList}>
-          {filtered.map((deal, index) => <CategoryDealRow key={deal.id || deal.asin || `${deal.url}-${index}`} deal={deal} />)}
+          {filtered.slice(0, HOME_PREVIEW_LIMIT).map((deal, index) => <CategoryDealRow key={deal.id || deal.asin || `${deal.url}-${index}`} deal={deal} />)}
+          {filtered.length > HOME_PREVIEW_LIMIT && <Pressable style={styles.homeMoreButton} onPress={() => router.push({ pathname: '/category/[name]', params: { name: category === 'all' ? 'hot' : category, title: category === 'all' ? 'All Deals' : 'Category Deals' } } as never)}><Text style={styles.homeMoreText}>View all {filtered.length.toLocaleString()} deals →</Text></Pressable>}
         </View> : <ScreenState title="No deals found" message="Try a different search, retailer, or category." />}
       </>}
     </ScrollView>;
@@ -221,6 +251,7 @@ function DealShelf({ title, deals, viewAll }: { title: string; deals: Deal[]; vi
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
   content: { padding: 16, paddingBottom: 30, backgroundColor: colors.cream, flexGrow: 1 },
+  searchResults: { marginTop: 12 },
   disclaimer: { backgroundColor: '#FFF3E0', borderRadius: 12, borderWidth: 1, borderColor: '#FFD6A5', paddingHorizontal: 12, paddingVertical: 9, marginBottom: 12, flexDirection: 'row', alignItems: 'center' },
   disclaimerText: { flex: 1, color: colors.muted, fontSize: 10, lineHeight: 15, marginLeft: 6 },
   disclaimerButton: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFE0B2' },
@@ -288,5 +319,7 @@ const styles = StyleSheet.create({
   viewAllText: { color: colors.orangeDark, fontSize: 12, fontWeight: '900' },
   shelfContent: { paddingRight: 4 },
   count: { color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: 10 },
+  homeMoreButton: { alignSelf: 'center', backgroundColor: colors.orange, borderRadius: 18, paddingHorizontal: 18, paddingVertical: 11, marginTop: 12 },
+  homeMoreText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
   error: { color: colors.red, marginBottom: 8, fontSize: 13 },
 });
