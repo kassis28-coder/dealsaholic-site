@@ -1,4 +1,4 @@
-import { getStore } from "@netlify/blobs";
+function withSocialUtm(url){try{const u=new URL(String(url));u.searchParams.set('utm_source','social');u.searchParams.set('utm_medium','social');u.searchParams.set('utm_campaign','deal_feed');return u.toString()}catch{return url}}\nimport { getStore } from "@netlify/blobs";
 import { engagementPrompt } from "./social-caption-bank.mjs";
 
 const FACEBOOK_GRAPH_API = "https://graph.facebook.com/v22.0";
@@ -49,7 +49,7 @@ function dealPageUrl(deal) {
   const id = String(deal?.id || deal?.asin || "").trim();
   // Send social visitors through Deals-Aholic first. This preserves the site
   // redirect/affiliate tracking rather than placing an Amazon URL in a post.
-  return id ? `${SITE_URL}/d/${encodeURIComponent(id)}` : String(deal?.url || SITE_URL);
+  return id ? withSocialUtm(`${SITE_URL}/d/${encodeURIComponent(id)}`) : withSocialUtm(String(deal?.url || SITE_URL));
 }
 
 function caption(deal, promptIndex) {
