@@ -1,4 +1,4 @@
-import { getStore } from "@netlify/blobs";
+function withSocialUtm(url){try{const u=new URL(String(url));u.searchParams.set('utm_source','telegram');u.searchParams.set('utm_medium','social');u.searchParams.set('utm_campaign','deal_feed');return u.toString()}catch{return url}}\nimport { getStore } from "@netlify/blobs";
 
 const LOCK_STALE_MS = 5 * 60 * 1000;
 const MAX_SCAN_PER_RUN = 250;
@@ -45,7 +45,7 @@ function buildCaption(deal) {
   if (deal.originalPrice) lines.push(`🏷️ Original Price: ${deal.originalPrice}`);
   if (deal.discount)      lines.push(`🔥 Save ${deal.discount}%`);
   lines.push(`🎟️ Promo Code: ${deal.discountCode || 'None'}`);
-  lines.push(`🔗 ${deal.url}`);
+  lines.push(`🔗 ${withSocialUtm(deal.url)}`);
   lines.push("#ad");
 
   // Keep the website CTA in every post, even when a seller title is very long.
@@ -61,7 +61,7 @@ function validateDeal(deal) {
   const errors = [];
   if (!deal.title)    errors.push("missing title");
   if (!deal.price)    errors.push("missing price");
-  if (!deal.url)      errors.push("missing url");
+  if (!withSocialUtm(deal.url))      errors.push("missing url");
   return errors;
 }
 
@@ -156,7 +156,7 @@ export default async (_req, _context) => {
       }
       console.warn(TAG + " Deal " + id + " — stale lock (" + Math.round(ageMs / 60000) + " min). Clearing.");
     }
-    if (!deal.url) continue;
+    if (!withSocialUtm(deal.url)) continue;
     targetDeal = deal;
     targetId   = id;
     break;
@@ -206,12 +206,12 @@ export default async (_req, _context) => {
   }
 
   const isAmazon = String(targetDeal.storeType || targetDeal.store || '').toLowerCase() === 'amazon'
-    || /amazon\./i.test(targetDeal.url || '');
-  const joylinkUrl = isAmazon ? await getJoyLinkUrl(targetDeal.url, targetDeal.asin || null) : null;
+    || /amazon\./i.test(withSocialUtm(targetDeal.url) || '');
+  const joylinkUrl = isAmazon ? await getJoyLinkUrl(withSocialUtm(targetDeal.url), targetDeal.asin || null) : null;
   if (isAmazon && !joylinkUrl) {
     console.warn(`${TAG} JoyInLink unavailable for deal ${targetId}; using raw Amazon URL.`);
   }
-  const postDeal = { ...targetDeal, url: joylinkUrl || targetDeal.url };
+  const postDeal = { ...targetDeal, url: joylinkUrl || withSocialUtm(targetDeal.url) };
 
   let tgResult;
   try {

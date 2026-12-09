@@ -1,4 +1,4 @@
-import { getStore } from "@netlify/blobs";
+function withSocialUtm(url){try{const u=new URL(String(url));u.searchParams.set('utm_source','facebook');u.searchParams.set('utm_medium','social');u.searchParams.set('utm_campaign','deal_feed');return u.toString()}catch{return url}}\nimport { getStore } from "@netlify/blobs";
 import sharp from "sharp";
 import { createFacebookFallbackImage } from "./lib/facebook-fallback-image.mjs";
 import { facebookCandidatePositions } from "./lib/facebook-candidate-order.mjs";
@@ -214,7 +214,7 @@ async function postDealToFacebook(deal) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message: caption,
-        link: deal.url,
+        link: withSocialUtm(deal.url),
         access_token: FB_PAGE_TOKEN,
       }),
     }
@@ -234,7 +234,7 @@ async function isAlreadyPostedOn101Savings(deal) {
     if (!res.ok || !Array.isArray(data.data)) return false;
 
     const title = String(deal.title || "").trim().toLowerCase();
-    const url = String(deal.url || "").trim().toLowerCase();
+    const url = String(withSocialUtm(deal.url) || "").trim().toLowerCase();
     return data.data.some((post) => {
       const message = String(post.message || "").toLowerCase();
       return (url && message.includes(url)) || (title && message.includes(title));
@@ -259,7 +259,7 @@ function buildCaption(deal) {
     );
   }
   lines.push(``);
-  lines.push(`🛒 Shop now: ${deal.url}`);
+  lines.push(`🛒 Shop now: ${withSocialUtm(deal.url)}`);
   lines.push(``);
   lines.push(`🔎 Find more deals at https://deals-aholic.com/`);
   lines.push(`⚠️ Prices and promotions can change at any time.`);
@@ -269,7 +269,7 @@ function buildCaption(deal) {
 }
 
 function siteDealKey(deal) {
-  return String(deal.asin || deal.id || deal.url || deal.title || "");
+  return String(deal.asin || deal.id || withSocialUtm(deal.url) || deal.title || "");
 }
 
 export async function postSiteDealsTo101Savings(limit = 1) {
@@ -300,7 +300,7 @@ export async function postSiteDealsTo101Savings(limit = 1) {
       if (
         deal.needsReview ||
         isMalformedDealTitle(deal.title) ||
-        !deal.url ||
+        !withSocialUtm(deal.url) ||
         !deal.image ||
         Number(deal.discountPercent) < 20
       ) {
@@ -316,8 +316,8 @@ export async function postSiteDealsTo101Savings(limit = 1) {
         continue;
       }
 
-      const joyLinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
-      const result = await postDealToFacebook({ ...deal, url: joyLinkUrl || deal.url });
+      const joyLinkUrl = await getJoyLinkUrl(withSocialUtm(deal.url), deal.asin || null);
+      const result = await postDealToFacebook({ ...deal, url: joyLinkUrl || withSocialUtm(deal.url) });
       posted.push(key);
       results.push({ title: deal.title.slice(0, 50), ...result });
     }
@@ -375,7 +375,7 @@ export async function postPendingDeals(limit = 5) {
     // both shapes so 101 Savings sees the same approved catalog as Deals Aholic.
     const postableDeal = resolve101SavingsDeal(deal);
     // Never publish incomplete deals. The scheduled Page feed stays image-first.
-    if (isMalformedDealTitle(postableDeal.title) || !postableDeal.url) continue;
+    if (isMalformedDealTitle(postableDeal.title) || !withSocialUtm(postableDeal.url)) continue;
     // Independent posted-flag from the deals-aholic Page, so a deal can be
     // posted to one Page, both, or neither without the two functions
     // interfering with each other.
@@ -390,10 +390,10 @@ export async function postPendingDeals(limit = 5) {
       // `postedTo101Savings` is the authoritative page-specific dedup marker.
       // A live Graph API scan for every candidate took up to 12 seconds each
       // and caused the scheduled function to hit Netlify's 60-second limit.
-      const joyLinkUrl = await getJoyLinkUrl(postableDeal.url, postableDeal.asin || null);
+      const joyLinkUrl = await getJoyLinkUrl(withSocialUtm(postableDeal.url), postableDeal.asin || null);
       const result = await postDealToFacebook({
         ...postableDeal,
-        url: joyLinkUrl || postableDeal.url,
+        url: joyLinkUrl || withSocialUtm(postableDeal.url),
       });
       deal.postedTo101Savings = true;
       deal.facebookPostId101Savings = result.id;
@@ -457,10 +457,10 @@ export default async function handler(req) {
           });
         }
         const deal = JSON.parse(raw);
-        const joyLinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
+        const joyLinkUrl = await getJoyLinkUrl(withSocialUtm(deal.url), deal.asin || null);
         const fbResult = await postDealToFacebook({
           ...deal,
-          url: joyLinkUrl || deal.url,
+          url: joyLinkUrl || withSocialUtm(deal.url),
         });
         deal.postedTo101Savings = true;
         deal.facebookPostId101Savings = fbResult.id;

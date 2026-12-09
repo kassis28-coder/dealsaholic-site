@@ -39,7 +39,7 @@
   .back-link { display: block; text-align: center; font-size: 14px; color: var(--ink-soft); text-decoration: none; margin-bottom: 32px; }
   .disclaimer { font-size: 11px; color: var(--ink-soft); text-align: center; line-height: 1.5; }
 </style>
-</head>
+<script src="/analytics.js" defer></script>\n</head>
 <body>
 <nav class="nav">
   <a href="/" class="nav__logo">Deals-<span>aholic</span></a>
@@ -111,7 +111,7 @@
   if (!['amazon', 'walmart', 'target'].includes(store)) ctaBtn.textContent = '🛍️ Get This Deal';
 
   ctaBtn.addEventListener('click', async function () {
-    if (!affiliateUrl) return;
+    if (!affiliateUrl) return;\n    window.dealsAholicAnalytics && window.dealsAholicAnalytics.affiliateClick(affiliateUrl, { deal_id: id || undefined, deal_title: title || undefined });
 
     // Non-Amazon links go directly
     if (store !== 'amazon') {
@@ -158,7 +158,7 @@
 
   function copyCode() {
     const codeText = document.getElementById('deal-code').textContent;
-    navigator.clipboard.writeText(codeText).then(() => {
+    navigator.clipboard.writeText(codeText).then(() => {\n      window.dealsAholicAnalytics && window.dealsAholicAnalytics.event('promo_code_copy', { promo_code: codeText, deal_id: id || undefined }, 'promo:' + (id || codeText));
       const btn = document.querySelector('.deal-code__copy');
       btn.textContent = '✅ Copied!';
       setTimeout(() => btn.textContent = '📋 Copy Code', 2000);
