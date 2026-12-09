@@ -274,9 +274,8 @@ export default async () => {
     }
   }
 
-  // Build target batch. With both pages connected, publish six distinct deals:
-  // three to each page. A deal is stored globally after a successful post, so it
-  // cannot be sent to the other page in a later run.
+  // Build a batch of distinct deals. Global posting history prevents replay
+  // across pages. The destination cursor below persists across hourly runs.
   const targets = [];
   for (const deal of data.deals) {
     if (!validateDeal(deal)) continue;
@@ -309,7 +308,15 @@ export default async () => {
 
   const results = [];
 
-  for (const [dealIndex, deal] of targets.entries()) {
+  // Resume from the next Facebook destination even when the prior batch was
+  // smaller than the number of pages. Seed Page 2 on rollout because the
+  // latest verified run delivered to the main page and 101 Savings.
+  const rotation = await store.get("facebook-next-page", { type: "json" });
+  const savedIndex = facebookPages.findIndex(page => page.pageId === rotation?.pageId);
+  const initialIndex = facebookPages.findIndex(page => page.name === "Deals-Aholic Page 2");
+  let nextPageIndex = savedIndex >= 0 ? savedIndex : Math.max(0, initialIndex);
+
+  for (const deal of targets) {
     const joylinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
     if (!joylinkUrl) {
       console.warn(`[JoyLink] Deeplink unavailable for ${deal.asin || deal.url}; using raw Amazon URL.`);
@@ -318,8 +325,9 @@ export default async () => {
     const style = Math.floor(Math.random() * 15);
 
     // ── Facebook ──────────────────────────────────────────────────────────────
-    // Alternate destinations. With six posts, each Page receives exactly three.
-    const destination = facebookPages[dealIndex % facebookPages.length];
+    // Advance for each attempted deal, so a failing page cannot starve others.
+    const destination = facebookPages[nextPageIndex];
+    nextPageIndex = (nextPageIndex + 1) % facebookPages.length;
     let fbOk = false;
     try {
       const result = await postToFacebook(postDeal, destination.pageId, destination.token, style);
@@ -358,6 +366,8 @@ export default async () => {
   }
 
   await store.setJSON("posted", posted);
+  await store.setJSON("facebook-next-page", { pageId: facebookPages[nextPageIndex].pageId });
+  console.log(`[FB] Next destination: ${facebookPages[nextPageIndex].name}`);
   await store.delete("posting-lock");
 
   return new Response(
