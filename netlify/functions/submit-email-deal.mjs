@@ -12,7 +12,8 @@ function isAdultProduct(value) {
 }
 
 function isValidPromoCode(value) {
-  return /^[A-Z0-9]{4,20}$/i.test(String(value || '').trim());
+  const code = String(value || '').trim();
+  return /^[A-Z0-9]{4,20}$/i.test(code) && !/^WORKS$/i.test(code);
 }
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
@@ -131,6 +132,7 @@ function splitProductBlocks(text) {
 function cleanProductTitle(title) {
   return String(title || '')
     .replace(/\s+\d{1,2}\s*%\s*off\b[\s\S]*$/i, '')
+    .replace(/\s+\$\s*\d+(?:\.\d{1,2})?\s+off(?=\s+(?:with\s+)?code\s*[:：=\-])/i, '')
     .replace(/\s+(?:(?:promo|discount)\s+)?code\s*[:：]\s*[A-Z0-9]{4,20}\b[\s\S]*$/i, '')
     .replace(/\s+\$?\d+(?:\.\d{2})?(?:\s*[-–]\s*\$?\d+(?:\.\d{2})?)?\s*\(Reg\.?\s*\$?[\d.\-]+\)[\s\S]*$/i, '')
     .replace(/\s+/g, ' ')
@@ -153,6 +155,7 @@ function extractStructuredProductData(block) {
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
       if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
+      if (/^\$\s*\d+(?:\.\d{1,2})?\s+off\s+(?:with\s+)?code\s*[:：=\-]/i.test(line)) break;
       titleLines.push(line);
     }
     title = titleLines.join(' ').trim() || null;
@@ -174,12 +177,16 @@ function extractStructuredProductData(block) {
     || block.match(/\(Reg\.\s*\$?([\d.,]+)/i);
   const originalPrice = originalMatch?.[1] ? `$${originalMatch[1].replace(/,/g, '')}` : null;
 
-  const codeMatch = block.match(/(?:^|\n)\s*(?:(?:Promo|Coupon|Discount)\s+)?Code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/im)
-    || block.match(/\b\d{1,2}\s*%\s*off\s+(?:with\s+)?code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/i)
-    || block.match(/\b(?:with|use|apply|enter)\s+code\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\]?\b/i);
+  const codePatterns = [
+    /(?:^|\n)\s*(?:(?:Promo|Coupon|Discount)\s+)?Code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/gim,
+    /(?:\b\d{1,2}\s*%|\$\s*\d+(?:\.\d{1,2})?)\s*off\s+(?:with\s+)?code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/gi,
+    /\b(?:with|use|apply|enter)\s+code\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\]?\b/gi,
+  ];
   const invalidCodes = new Set(['RATIO', 'PRICE', 'DATE', 'END', 'START', 'DEAL', 'CODE', 'PROMO', 'AMAZON']);
-  const codeCandidate = codeMatch?.[1]?.toUpperCase() || null;
-  const discountCode = codeCandidate && !invalidCodes.has(codeCandidate) ? codeCandidate : null;
+  const candidates = new Set(codePatterns.flatMap(pattern => [...block.matchAll(pattern)]
+    .map(match => match[1].toUpperCase())
+    .filter(code => isValidPromoCode(code) && !invalidCodes.has(code))));
+  const discountCode = candidates.size === 1 ? [...candidates][0] : null;
 
   const urls = extractAmazonUrls(block);
   // Prefer the direct product URL when a block includes both a /dp/ link and
