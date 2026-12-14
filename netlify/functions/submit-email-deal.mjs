@@ -104,20 +104,25 @@ function extractAmazonUrls(text) {
 }
 
 function splitProductBlocks(text) {
-  const patterns = [
+  const primaryPatterns = [
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
-    /(?:^|\n)\s*#\s*\d+\s*(?:\n|$)/g,
+    /(?<![\w])#\s*\d+\s+(?=\S)/g,
     /(?:^|\n)\s*\d+\s+Product\s*[Nn]ame\s*:/g,
     /(?:^|\n)\s*\d+[.)]\s*(?:\n|$)/g,
+    /(?:^|\n|\s)\d{1,2}\s*%\s*off\s+(?!Code\b)[^\n]+/gi,
+  ];
+  const secondaryPatterns = [
     // Most seller feeds use a field label instead of a numeric heading.
     // Splitting here keeps every following field isolated to that product.
     /(?:^|\n)\s*(?:\d+\s*[#、.)]\s*)?(?:Product\s*)?(?:Name|Title)\s*[:：]/gi,
-    // Some feeds start each card with the discount and product name, e.g.
-    // "65%OFF Scarlet Darkness Women Corset Midi Dress".
-    /(?:^|\n)\s*(?:\d+\s*#\s*\n\s*)?\d{1,2}\s*%\s*off\s+(?!Code\b)[^\n]+/gi,
   ];
   const starts = new Set();
-  for (const pattern of patterns) {
+  let primaryFound = false;
+  for (const pattern of primaryPatterns) {
+    for (const match of text.matchAll(pattern)) starts.add(match.index);
+    if (text.match(pattern)) primaryFound = true;
+  }
+  if (!primaryFound) for (const pattern of secondaryPatterns) {
     for (const match of text.matchAll(pattern)) starts.add(match.index);
   }
   const positions = [...starts].sort((a, b) => a - b);
@@ -131,6 +136,7 @@ function splitProductBlocks(text) {
 // independently below.
 function cleanProductTitle(title) {
   return String(title || '')
+    .replace(/\[image:[^\]]*\]/gi, ' ')
     .replace(/\s+\d{1,2}\s*%\s*off\b[\s\S]*$/i, '')
     .replace(/\s+\$\s*\d+(?:\.\d{1,2})?\s+off(?=\s+(?:with\s+)?code\s*[:：=\-])/i, '')
     .replace(/\s+(?:(?:promo|discount)\s+)?code\s*[:：]\s*[A-Z0-9]{4,20}\b[\s\S]*$/i, '')
@@ -141,16 +147,22 @@ function cleanProductTitle(title) {
 
 function extractStructuredProductData(block) {
   const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
+  const nameLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
+  let titleLine = nameLine;
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
   if (!isHeaderOnly && titleLine < 0) {
     // Title-first seller format: "52% off ANRABESS Midi Dresses".
     titleLine = lines.findIndex(line => /^\d{1,2}\s*%\s*off\b/i.test(line));
   }
+  if (!isHeaderOnly && titleLine < 0) {
+    // Numbered feeds often put the title directly after the card number.
+    titleLine = lines.findIndex(line => /^#?\s*\d+\s+\S/.test(line));
+  }
   if (!isHeaderOnly && titleLine >= 0) {
     const titleLines = [lines[titleLine]
       .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]\s*/i, '')
+      .replace(/^#?\s*\d+\s+/, '')
       .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
@@ -167,6 +179,16 @@ function extractStructuredProductData(block) {
     .trim();
   if (title) {
     title = cleanProductTitle(title).slice(0, 200);
+  }
+  const explicitName = lines.find(line => /^(?:Product\s*)?Name\s*[:：]/i.test(line));
+  if (explicitName) {
+    const nameIndex = lines.indexOf(explicitName);
+    const nameLines = [explicitName.replace(/^(?:Product\s*)?Name\s*[:：]\s*/i, '')];
+    for (let i = nameIndex + 1; i < lines.length; i++) {
+      if (/^\[image:/i.test(lines[i]) || /^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^End(?:\s|:)|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^https?:/i.test(lines[i])) break;
+      nameLines.push(lines[i]);
+    }
+    title = cleanProductTitle(nameLines.join(' ')).slice(0, 200) || title;
   }
 
   const dealMatch = block.match(/(?:^|\n)\s*(?:(?:Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*)Price\s*[:：\s]+\$?([\d.,]+)/im)
@@ -195,14 +217,39 @@ function extractStructuredProductData(block) {
   const asin = amazonUrl?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]
     || block.match(/\bASIN\s*[:：]\s*([A-Z0-9]{10})\b/i)?.[1]
     || null;
-  const expirationMatch = block.match(/(?:Code\s+)?(?:End\s*(?:Date|Day|Time)|Expir(?:es?|ation)\s*(?:Date)?)\s*[:：\s]+([^\n]+)/i);
+  const expirationMatch = block.match(/(?:Code\s+)?(?:End(?:\s*(?:Date|Day|Time))?|Expir(?:es?|ation)\s*(?:Date)?)\s*[:：\s]+([^\n]+)/i);
   let expirationDate = null;
+  let invalidExpiration = false;
   if (expirationMatch?.[1]) {
-    const date = new Date(expirationMatch[1].trim());
-    if (!Number.isNaN(date.getTime())) expirationDate = date.toISOString();
+    let expiryText = expirationMatch[1].trim();
+    // Some feeds append a timezone to a 24-hour time and redundantly append
+    // PM. Normalize those forms before asking the runtime date parser.
+    expiryText = expiryText.replace(/\b(\d{1,2}):(\d{2}(?::\d{2})?)\s*PM\b/i, (_, hour, rest) => Number(hour) >= 13 ? `${hour}:${rest}` : `${hour}:${rest} PM`);
+    expiryText = expiryText.replace(/(\d{4}-\d{1,2}-\d{1,2})-(\d{1,2}:\d{2})/i, '$1 $2');
+    expiryText = expiryText.replace(/(\d{2}:\d{2})(P[SD]T)\b/i, '$1 $2');
+    const tz = expiryText.match(/\b(PST|PDT)\b/i)?.[1]?.toUpperCase();
+    const parts = expiryText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    let date;
+    if (tz && parts) {
+      let hour = Number(parts[4] || 0);
+      const isPm = /\bPM\b/i.test(expiryText);
+      const isAm = /\bAM\b/i.test(expiryText);
+      if (isPm && hour < 12) hour += 12;
+      if (isAm && hour === 12) hour = 0;
+      const offsetHours = tz === 'PDT' ? 7 : 8;
+      date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), hour, Number(parts[5] || 0), Number(parts[6] || 0)) + offsetHours * 60 * 60 * 1000);
+    } else {
+      date = new Date(expiryText);
+    }
+    const isoDate = expiryText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const calendarProbe = isoDate ? new Date(Date.UTC(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]))) : null;
+    const calendarValid = !isoDate || (calendarProbe.getUTCFullYear() === Number(isoDate[1]) && calendarProbe.getUTCMonth() + 1 === Number(isoDate[2]) && calendarProbe.getUTCDate() === Number(isoDate[3]));
+    if (!Number.isNaN(date.getTime()) && calendarValid) expirationDate = date.toISOString();
+    else invalidExpiration = true;
   }
 
-  return { title, dealPrice, originalPrice, discountCode, amazonUrl, asin, expirationDate, isProductBlock: !isHeaderOnly && titleLine >= 0 };
+  const ambiguousOffer = urls.length > 1;
+  return { title, dealPrice, originalPrice, discountCode: (invalidExpiration || ambiguousOffer) ? null : discountCode, amazonUrl, asin, expirationDate, isProductBlock: !isHeaderOnly && titleLine >= 0 };
 }
 
 function parseDollar(str) {
@@ -747,7 +794,11 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
         expirationDate: fields.expirationDate || null,
-        imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
+        // Do not assign a merely nearby image to a structured offer. If the
+        // email image is not ASIN-tied, the enrichment step must verify it
+        // from the product page or leave the deal pending.
+        imageUrl:       (asin && cdnImages.find(image => image.includes(asin))) || null,
+        requireVerifiedTitle: true,
       });
     }
     structuredCount = drafts.length;
@@ -767,14 +818,15 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
     if (hasAnyDedupKey(dedupKeys, seenKeys)) continue;
     for (const key of dedupKeys) seenKeys.add(key);
 
+    const context = getProductContext(rawHtml, plainText || emailText, url, asin);
     const draft = {
       amazonUrl:      url,
       asin:           asin || null,
-      productName:    null,
-      dealPrice:      null,
-      originalPrice:  null,
-      discountCode:   null,
-      expirationDate: null,
+      productName:    extractTitle(context, url),
+      dealPrice:      extractPrice(context),
+      originalPrice:  extractOriginalPrice(context),
+      discountCode:   extractPromoCode(context),
+      expirationDate: extractExpirationDate(context),
       imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, url) || null,
     };
 
@@ -787,7 +839,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
       discountCode:   draft.discountCode,
       expirationDate: draft.expirationDate,
       imageUrl:       draft.imageUrl ? '[found]' : null,
-      contextLen:     0,
+      contextLen:     context.length,
     }));
 
     drafts.push(draft);
@@ -1074,3 +1126,4 @@ export default async (req) => {
 };
 
 export const config = { path: '/api/submit-email-deal' };
+

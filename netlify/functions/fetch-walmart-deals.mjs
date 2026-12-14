@@ -17,6 +17,40 @@ function addAffiliateTag(url) {
   return `${WALMART_IMPACT_PREFIX}${encodeURIComponent(url)}`;
 }
 
+export function isWalmartDestination(value) {
+  try {
+    const url = new URL(value || "");
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "walmart.com" || host.endsWith(".walmart.com")) return true;
+    if (host !== "goto.walmart.com") return false;
+    const target = url.searchParams.get("u");
+    return target ? isWalmartDestination(target) : true;
+  } catch {
+    return false;
+  }
+}
+
+function parseMoney(value) {
+  if (value === null || value === undefined || typeof value === "object") return null;
+  const text = String(value).trim();
+  if (!text || /walmart\s*cash|cash\s*back|reward|rewards|credit/i.test(text)) return null;
+  const match = text.match(/(?:\$|USD\s*)?([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i);
+  if (!match) return null;
+  const amount = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function priceFromField(value) {
+  if (typeof value === "number") return value > 0 ? value : null;
+  if (typeof value === "string") return parseMoney(value);
+  if (!value || typeof value !== "object") return null;
+  for (const key of ["price", "amount", "value", "displayValue", "priceString"]) {
+    const parsed = parseMoney(value[key]);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
 function isBlocked(title = "") {
   const lower = title.toLowerCase();
   return BLOCKED_WORDS.some((w) => lower.includes(w));
@@ -99,8 +133,10 @@ function normalizeImpactItem(raw) {
   const id = raw.Id || raw.CatalogItemId || raw.ItemId;
   const title = raw.Name || raw.Title || raw.Description;
   if (!id || !title || isBlocked(title)) return null;
-  const price = parseFloat(raw.CurrentPrice || raw.SalePrice || raw.Price || 0);
-  const originalPrice = parseFloat(raw.OriginalPrice || raw.WasPrice || raw.RegularPrice || 0);
+  const rawUrl = raw.DirectLink || raw.TrackingLink || raw.Url || raw.URL || raw.MobileUrl || raw.Link;
+  if (rawUrl && !isWalmartDestination(rawUrl)) return null;
+  const price = priceFromField(raw.CurrentPrice) ?? priceFromField(raw.SalePrice) ?? priceFromField(raw.Price);
+  const originalPrice = priceFromField(raw.OriginalPrice) ?? priceFromField(raw.WasPrice) ?? priceFromField(raw.RegularPrice);
   if (!price || price <= 0) return null;
   const calculatedDiscount = calcDiscount(price, originalPrice);
   const suppliedDiscount = parseFloat(raw.DiscountPercentage || 0);
@@ -117,7 +153,6 @@ function normalizeImpactItem(raw) {
     raw.AdditionalImages,
     raw.AdditionalImageUrls
   );
-  const rawUrl = raw.DirectLink || raw.TrackingLink || raw.Url || raw.URL || raw.MobileUrl || raw.Link;
   return {
     id: `walmart-${id}`, title,
     price: `$${price.toFixed(2)}`,
@@ -181,12 +216,12 @@ async function fetchWalmartPage(query) {
   return (sr?.itemStacks || []).flatMap((s) => s.items || []);
 }
 
-function normalizeWalmartItem(raw) {
+export function normalizeWalmartItem(raw) {
   const id = raw.usItemId || raw.itemId || raw.id;
   const title = raw.name || raw.title;
   if (!id || !title || isBlocked(title)) return null;
-  const price = parseFloat(raw.priceInfo?.currentPrice?.price || 0);
-  const originalPrice = parseFloat(raw.priceInfo?.wasPrice?.price || raw.priceInfo?.listPrice?.price || 0);
+  const price = priceFromField(raw.priceInfo?.currentPrice);
+  const originalPrice = priceFromField(raw.priceInfo?.wasPrice) ?? priceFromField(raw.priceInfo?.listPrice);
   if (!price || price <= 0) return null;
   const discountPercent = calcDiscount(price, originalPrice);
   const isRollback = (title || "").toLowerCase().includes("rollback");
@@ -261,9 +296,11 @@ function cleanDealTitle(title) {
   return decodeXml(title).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function moneyFrom(value) {
-  const match = String(value || "").match(/\$\s*(\d{1,5}(?:\.\d{1,2})?)/);
-  return match ? Number(match[1]) : null;
+export function moneyFrom(value) {
+  const source = String(value || "");
+  if (/walmart\s*cash|cash\s*back|reward|rewards|credit/i.test(source)) return null;
+  const match = source.match(/\$\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/);
+  return match ? parseMoney(match[1]) : null;
 }
 
 function walmartUrlFromFeed(item, title) {
@@ -273,7 +310,7 @@ function walmartUrlFromFeed(item, title) {
   return "https://www.walmart.com/search?q=" + encodeURIComponent(title);
 }
 
-function normalizeSlickdealsItem(item) {
+export function normalizeSlickdealsItem(item) {
   const title = cleanDealTitle(xmlTag(item, "title"));
   const guid = xmlTag(item, "guid").replace(/^thread-/, "");
   const description = decodeXml(xmlTag(item, "description"));
@@ -284,8 +321,8 @@ function normalizeSlickdealsItem(item) {
   const price = moneyFrom(title) || moneyFrom(description);
   if (!price || price <= 0) return null;
 
-  const originalMatch = combined.match(/(?:reg(?:ular)?\.?|was|orig(?:inal)?(?: price)?)\s*[:$]?\s*\$?\s*(\d{1,5}(?:\.\d{1,2})?)/i);
-  const originalPrice = originalMatch ? Number(originalMatch[1]) : null;
+  const originalMatch = combined.match(/(?:reg(?:ular)?\.?|was|orig(?:inal)?(?: price)?)\s*[:$]?\s*\$?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i);
+  const originalPrice = originalMatch ? Number(originalMatch[1].replace(/,/g, "")) : null;
   const discountPercent = calcDiscount(price, originalPrice);
   const image = firstImageUrl(
     content.match(/<img[^>]+(?:src|data-src)=["']([^"']+)/i)?.[1],
@@ -439,3 +476,4 @@ export default async function handler(req) {
 }
 
 export const config = { schedule: "15 * * * *" };
+
