@@ -377,7 +377,14 @@ async function getApprovedSellerDeals() {
     if (!Array.isArray(index))
       return [];
 
-    const recentIds = index;
+    // Walmart imports are stored under stable walmart-* keys. Include those
+    // keys directly as well as the shared index so a legacy index omission
+    // cannot hide otherwise approved Walmart deals from the public feed.
+    const listing = await store.list().catch(() => ({ blobs: [] }));
+    const walmartIds = (listing.blobs || [])
+      .map(blob => blob.key)
+      .filter(key => String(key).startsWith("walmart-"));
+    const recentIds = [...new Set([...index, ...walmartIds])];
     const now = Date.now();
 
     const CONCURRENCY = 400;
