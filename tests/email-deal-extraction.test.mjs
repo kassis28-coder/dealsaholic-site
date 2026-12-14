@@ -90,3 +90,21 @@ test('an invalid expiry or competing Amazon URL cannot produce a publishable cod
   assert.equal(drafts.length, 3);
   assert.ok(drafts.every(d => !d.discountCode && !validateDraft(d, 0).valid));
 });
+
+test('a dollar-off code wins over eligibility prose without leaking into the title', async () => {
+  const text = ['#1','43% off Softshell Jacket','$23 off Code: EXAMPLE23','29.99(Reg.52.99)','https://www.amazon.com/dp/B000000001','Code works for all','#2','50% off Canvas Bag','14.99(Reg.29.99)','https://www.amazon.com/dp/B000000002','Code works for all'].join('\n');
+  const { drafts } = await extractAllProducts('', text, '');
+  assert.deepEqual(drafts.map(d => [d.asin, d.productName, d.discountCode, d.dealPrice]), [
+    ['B000000001','Softshell Jacket','EXAMPLE23','$29.99'],
+    ['B000000002','Canvas Bag',null,'$14.99'],
+  ]);
+  assert.equal(validateDraft(drafts[1], 1).valid, false);
+  assert.equal(validateDraft({...drafts[0],discountCode:'WORKS'},0).valid,false);
+});
+
+test('multiple actual codes in the same offer remain ambiguous', async () => {
+  const text = ['#1','40% off Casual Top','$5 off Code: EXAMPLE05','Code: EXAMPLE40','14.99(Reg.25.00)','https://www.amazon.com/dp/B000000003','Code works for all'].join('\n');
+  const {drafts}=await extractAllProducts('',text,'');
+  assert.equal(drafts[0].discountCode,null);
+  assert.equal(validateDraft(drafts[0],0).valid,false);
+});

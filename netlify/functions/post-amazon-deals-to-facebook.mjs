@@ -185,8 +185,13 @@ export default async () => {
   };
   const savings101Page = {
     name: "101 Savings",
-    pageId: process.env.FACEBOOK_101SAVINGS_PAGE_ID,
-    token: process.env.FACEBOOK_101SAVINGS_PAGE_TOKEN,
+    pageId: process.env.FB_PAGE_ID_101SAVINGS || process.env.FACEBOOK_101SAVINGS_PAGE_ID,
+    token: process.env.FB_PAGE_TOKEN_101SAVINGS || process.env.FACEBOOK_101SAVINGS_PAGE_TOKEN,
+  };
+  const page2 = {
+    name: "Deals-Aholic Page 2",
+    pageId: process.env.FB_PAGE_ID_DEALSAHOLIC2,
+    token: process.env.FB_PAGE_TOKEN_DEALSAHOLIC2,
   };
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   const chatId   = process.env.TELEGRAM_CHAT_ID;
@@ -202,7 +207,8 @@ export default async () => {
   // Netlify. Until then, preserve the existing Deals-Aholic posting behavior.
   const facebookPages = [dealsAholicPage];
   if (savings101Page.pageId && savings101Page.token) facebookPages.push(savings101Page);
-  const maxPostsPerRun = facebookPages.length === 2 ? 6 : 5;
+  if (page2.pageId && page2.token) facebookPages.push(page2);
+  const maxPostsPerRun = facebookPages.length >= 2 ? 6 : 5;
 
   const dealStore = getStore("deals");
   const data = await dealStore.get("latest", { type: "json" });
@@ -234,9 +240,42 @@ export default async () => {
   let posted = [];
   try { posted = await store.get("posted", { type: "json" }) || []; } catch {}
 
-  // Build target batch. With both pages connected, publish six distinct deals:
-  // three to each page. A deal is stored globally after a successful post, so it
-  // cannot be sent to the other page in a later run.
+  // Retry only deals that Telegram delivered while Facebook failed. Keep this
+  // queue separate from the existing global history and Telegram flow.
+  let pendingFacebook = await store.get("facebook-retry-queue", { type: "json" }) || [];
+  let retryCount = 0;
+  for (const pending of [...pendingFacebook]) {
+    const page = facebookPages.find(p => p.pageId === pending.pageId);
+    const deal = data.deals.find(d => (d.asin || d.url || d.title) === pending.key);
+    if (!page || !deal || !validateDeal(deal)) continue;
+    if (retryCount++ >= 3) break;
+    try {
+      // Fail closed when the duplicate check fails; never replay blindly.
+      let exists = false;
+      for (const candidate of facebookPages) {
+        const res = await fetch(`https://graph.facebook.com/${candidate.pageId}/posts?fields=message&limit=100&access_token=${candidate.token}`);
+        const body = await res.json();
+        if (!res.ok || !Array.isArray(body.data)) throw new Error("Facebook duplicate check failed");
+        if (body.data.some(post => (deal.asin && (post.message || "").includes(deal.asin)) || (post.message || "").includes(deal.title.substring(0, 40)))) exists = true;
+      }
+      if (!exists) {
+        const joylinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
+        await postToFacebook({ ...deal, url: joylinkUrl || deal.url }, page.pageId, page.token, pending.style);
+      }
+      if (!posted.includes(pending.key)) {
+        posted.push(pending.key);
+        await store.setJSON("posted", posted);
+      }
+      pendingFacebook = pendingFacebook.filter(item => item.key !== pending.key);
+      await store.setJSON("facebook-retry-queue", pendingFacebook);
+      console.log(`[FB] Retry resolved for ${page.name}: "${deal.title.substring(0, 60)}"`);
+    } catch (err) {
+      console.error(`[FB] Retry failed for ${page.name}: ${err.message}`);
+    }
+  }
+
+  // Build a batch of distinct deals. Global posting history prevents replay
+  // across pages. The destination cursor below persists across hourly runs.
   const targets = [];
   for (const deal of data.deals) {
     if (!validateDeal(deal)) continue;
@@ -269,7 +308,15 @@ export default async () => {
 
   const results = [];
 
-  for (const [dealIndex, deal] of targets.entries()) {
+  // Resume from the next Facebook destination even when the prior batch was
+  // smaller than the number of pages. Seed Page 2 on rollout because the
+  // latest verified run delivered to the main page and 101 Savings.
+  const rotation = await store.get("facebook-next-page", { type: "json" });
+  const savedIndex = facebookPages.findIndex(page => page.pageId === rotation?.pageId);
+  const initialIndex = facebookPages.findIndex(page => page.name === "Deals-Aholic Page 2");
+  let nextPageIndex = savedIndex >= 0 ? savedIndex : Math.max(0, initialIndex);
+
+  for (const deal of targets) {
     const joylinkUrl = await getJoyLinkUrl(deal.url, deal.asin || null);
     if (!joylinkUrl) {
       console.warn(`[JoyLink] Deeplink unavailable for ${deal.asin || deal.url}; using raw Amazon URL.`);
@@ -278,8 +325,9 @@ export default async () => {
     const style = Math.floor(Math.random() * 15);
 
     // ── Facebook ──────────────────────────────────────────────────────────────
-    // Alternate destinations. With six posts, each Page receives exactly three.
-    const destination = facebookPages[dealIndex % facebookPages.length];
+    // Advance for each attempted deal, so a failing page cannot starve others.
+    const destination = facebookPages[nextPageIndex];
+    nextPageIndex = (nextPageIndex + 1) % facebookPages.length;
     let fbOk = false;
     try {
       const result = await postToFacebook(postDeal, destination.pageId, destination.token, style);
@@ -302,6 +350,14 @@ export default async () => {
       console.warn("[TG] Skipped — TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set");
     }
 
+    if (!fbOk && tgOk) {
+      const key = deal.asin || deal.url || deal.title;
+      if (!pendingFacebook.some(item => item.key === key)) {
+        pendingFacebook.push({ key, pageId: destination.pageId, style });
+        await store.setJSON("facebook-retry-queue", pendingFacebook);
+      }
+    }
+
     // Mark as posted if at least one platform succeeded
     if (fbOk || tgOk) {
       posted.push(deal.asin || deal.url);
@@ -310,6 +366,8 @@ export default async () => {
   }
 
   await store.setJSON("posted", posted);
+  await store.setJSON("facebook-next-page", { pageId: facebookPages[nextPageIndex].pageId });
+  console.log(`[FB] Next destination: ${facebookPages[nextPageIndex].name}`);
   await store.delete("posting-lock");
 
   return new Response(
@@ -319,3 +377,4 @@ export default async () => {
 };
 
 export const config = { schedule: "0 * * * *" };
+
