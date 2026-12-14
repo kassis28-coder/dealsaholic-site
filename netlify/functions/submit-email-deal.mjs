@@ -137,6 +137,7 @@ function splitProductBlocks(text) {
 function cleanProductTitle(title) {
   return String(title || '')
     .replace(/\[image:[^\]]*\]/gi, ' ')
+    .replace(/\b(?:Creator\s+Connection\s+ID|CC\s*(?:Commission\s+Rate|ID))\s*[:：]?\s*[^\n]+/gi, ' ')
     .replace(/\s+\d{1,2}\s*%\s*off\b[\s\S]*$/i, '')
     .replace(/\s+\$\s*\d+(?:\.\d{1,2})?\s+off(?=\s+(?:with\s+)?code\s*[:：=\-])/i, '')
     .replace(/\s+(?:(?:promo|discount)\s+)?code\s*[:：]\s*[A-Z0-9]{4,20}\b[\s\S]*$/i, '')

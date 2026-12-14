@@ -200,11 +200,31 @@ function publicStoreOf(deal) {
   const store = String(deal.storeType || deal.store || "").toLowerCase();
   const normalizedStore = store.replace(/[-_ ]/g, "");
   const url = String(deal.url || deal.productUrl || "").toLowerCase();
-  if (normalizedStore.includes("walmart") || url.includes("walmart.com") || url.includes("goto.walmart.com")) return "walmart";
-  if (normalizedStore.includes("amazon") || url.includes("amazon.")) return "amazon";
-  if (normalizedStore.includes("target") || url.includes("target.com") || url.includes("goto.target.")) return "target";
-  if (normalizedStore.includes("temu") || url.includes("temu.com")) return "temu";
-  if (normalizedStore.includes("mavely") || url.includes("mavely")) return "mavely";
+  // The destination retailer is authoritative. A stale/incorrect storeType
+  // must not make an Amazon or Best Buy offer appear in the Walmart catalog.
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    let destination = host;
+    if (host === "goto.walmart.com" || host.endsWith(".goto.walmart.com")) {
+      const target = parsed.searchParams.get("u");
+      if (target) destination = new URL(target).hostname.replace(/^www\./, "");
+    }
+    if (destination === "walmart.com" || destination.endsWith(".walmart.com")) return "walmart";
+    if (destination === "amazon.com" || destination.endsWith(".amazon.com")) return "amazon";
+    if (destination === "target.com" || destination.endsWith(".target.com")) return "target";
+    if (destination === "temu.com" || destination.endsWith(".temu.com")) return "temu";
+    if (destination.includes("mavely")) return "mavely";
+    if (destination && destination !== host) return destination;
+  } catch {
+    // Fall back to the explicitly stored retailer only for malformed legacy
+    // URLs; malformed records are still excluded by the normal public guards.
+  }
+  if (normalizedStore.includes("walmart")) return "walmart";
+  if (normalizedStore.includes("amazon")) return "amazon";
+  if (normalizedStore.includes("target")) return "target";
+  if (normalizedStore.includes("temu")) return "temu";
+  if (normalizedStore.includes("mavely")) return "mavely";
   return store && store !== "other" ? store : "amazon";
 }
 
@@ -693,3 +713,4 @@ export default async (
     );
   }
 };
+
