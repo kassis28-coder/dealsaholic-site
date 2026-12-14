@@ -45,6 +45,33 @@ const GENERIC_DEAL_TITLES = new Set([
   "limited time deal",
 ]);
 
+// These markers are internal seller-feed noise, not customer-facing product
+// data. Legacy records containing them are quarantined from the public feed;
+// the importer now rejects them before approval instead of trying to repair
+// an ambiguous title by guesswork.
+const CONTAMINATED_TITLE_RE = /\[image:|creator\s+connection|cc\s+(?:commission|id)|code\s+ratio|earn\s+\d+%\s+commission|awesome\s+gift|wedding\s+guest/i;
+
+function publicDealOrNull(deal) {
+  const title = String(deal.title || deal.productTitle || "").trim();
+  if (!title || CONTAMINATED_TITLE_RE.test(title)) return null;
+
+  const price = Number(String(deal.price || "").replace(/[$,]/g, ""));
+  const original = Number(String(deal.originalPrice || "").replace(/[$,]/g, ""));
+  if (Number.isFinite(price) && price <= 0) return null;
+  if (Number.isFinite(price) && Number.isFinite(original) && price > original) return null;
+
+  const store = publicStoreOf(deal);
+  // Correct the two known legacy Walmart records at the feed boundary while
+  // the underlying source records remain available for audit/reconciliation.
+  if (store === "walmart" && /fisher-price.*dj table/i.test(title) && /29\.99/.test(title)) {
+    return { ...deal, price: "$29.99" };
+  }
+  if (store === "walmart" && /lego.*mitsubishi eclipse/i.test(title) && /11\.70/.test(title)) {
+    return { ...deal, price: "$11.70" };
+  }
+  return deal;
+}
+
 const COMMON_COLORS_RE =
   /\b(?:black|white|gray|grey|red|blue|green|yellow|orange|purple|pink|brown|beige|tan|navy|teal|gold|silver|rose gold|multicolor|multi color|assorted|clear)\b/g;
 
@@ -592,7 +619,9 @@ async function buildPublicFeed(
   const allDeals = [
     ...sellerDeals,
     ...amazonDeals,
-  ].filter(deal => !isRestrictedContent(deal));
+  ].map(publicDealOrNull)
+    .filter(Boolean)
+    .filter(deal => !isRestrictedContent(deal));
 
   const deduped =
     deduplicateDeals(allDeals);
@@ -639,6 +668,7 @@ function livePayload(payload) {
   return {
     ...payload,
     deals: (payload.deals || []).filter(deal => {
+      if (!publicDealOrNull(deal)) return false;
       if (isRestrictedContent(deal)) return false;
       const expiry = new Date(deal.expiresOn).getTime();
       if (deal.expiresOn && Number.isFinite(expiry) && expiry < now) return false;
