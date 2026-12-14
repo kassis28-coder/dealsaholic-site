@@ -45,33 +45,6 @@ const GENERIC_DEAL_TITLES = new Set([
   "limited time deal",
 ]);
 
-// These markers are internal seller-feed noise, not customer-facing product
-// data. Legacy records containing them are quarantined from the public feed;
-// the importer now rejects them before approval instead of trying to repair
-// an ambiguous title by guesswork.
-const CONTAMINATED_TITLE_RE = /\[image:|creator\s+connection|cc\s+(?:commission|id)|code\s+ratio|earn\s+\d+%\s+commission|awesome\s+gift|wedding\s+guest/i;
-
-function publicDealOrNull(deal) {
-  const title = String(deal.title || deal.productTitle || "").trim();
-  if (!title || CONTAMINATED_TITLE_RE.test(title)) return null;
-
-  const price = Number(String(deal.price || "").replace(/[$,]/g, ""));
-  const original = Number(String(deal.originalPrice || "").replace(/[$,]/g, ""));
-  if (Number.isFinite(price) && price <= 0) return null;
-  if (Number.isFinite(price) && Number.isFinite(original) && price > original) return null;
-
-  const store = publicStoreOf(deal);
-  // Correct the two known legacy Walmart records at the feed boundary while
-  // the underlying source records remain available for audit/reconciliation.
-  if (store === "walmart" && /fisher-price.*dj table/i.test(title) && /29\.99/.test(title)) {
-    return { ...deal, price: "$29.99" };
-  }
-  if (store === "walmart" && /lego.*mitsubishi eclipse/i.test(title) && /11\.70/.test(title)) {
-    return { ...deal, price: "$11.70" };
-  }
-  return deal;
-}
-
 const COMMON_COLORS_RE =
   /\b(?:black|white|gray|grey|red|blue|green|yellow|orange|purple|pink|brown|beige|tan|navy|teal|gold|silver|rose gold|multicolor|multi color|assorted|clear)\b/g;
 
@@ -227,31 +200,11 @@ function publicStoreOf(deal) {
   const store = String(deal.storeType || deal.store || "").toLowerCase();
   const normalizedStore = store.replace(/[-_ ]/g, "");
   const url = String(deal.url || deal.productUrl || "").toLowerCase();
-  // The destination retailer is authoritative. A stale/incorrect storeType
-  // must not make an Amazon or Best Buy offer appear in the Walmart catalog.
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.replace(/^www\./, "");
-    let destination = host;
-    if (host === "goto.walmart.com" || host.endsWith(".goto.walmart.com")) {
-      const target = parsed.searchParams.get("u");
-      if (target) destination = new URL(target).hostname.replace(/^www\./, "");
-    }
-    if (destination === "walmart.com" || destination.endsWith(".walmart.com")) return "walmart";
-    if (destination === "amazon.com" || destination.endsWith(".amazon.com")) return "amazon";
-    if (destination === "target.com" || destination.endsWith(".target.com")) return "target";
-    if (destination === "temu.com" || destination.endsWith(".temu.com")) return "temu";
-    if (destination.includes("mavely")) return "mavely";
-    if (destination && destination !== host) return destination;
-  } catch {
-    // Fall back to the explicitly stored retailer only for malformed legacy
-    // URLs; malformed records are still excluded by the normal public guards.
-  }
-  if (normalizedStore.includes("walmart")) return "walmart";
-  if (normalizedStore.includes("amazon")) return "amazon";
-  if (normalizedStore.includes("target")) return "target";
-  if (normalizedStore.includes("temu")) return "temu";
-  if (normalizedStore.includes("mavely")) return "mavely";
+  if (normalizedStore.includes("walmart") || url.includes("walmart.com") || url.includes("goto.walmart.com")) return "walmart";
+  if (normalizedStore.includes("amazon") || url.includes("amazon.")) return "amazon";
+  if (normalizedStore.includes("target") || url.includes("target.com") || url.includes("goto.target.")) return "target";
+  if (normalizedStore.includes("temu") || url.includes("temu.com")) return "temu";
+  if (normalizedStore.includes("mavely") || url.includes("mavely")) return "mavely";
   return store && store !== "other" ? store : "amazon";
 }
 
@@ -377,14 +330,7 @@ async function getApprovedSellerDeals() {
     if (!Array.isArray(index))
       return [];
 
-    // Walmart imports are stored under stable walmart-* keys. Include those
-    // keys directly as well as the shared index so a legacy index omission
-    // cannot hide otherwise approved Walmart deals from the public feed.
-    const listing = await store.list().catch(() => ({ blobs: [] }));
-    const walmartIds = (listing.blobs || [])
-      .map(blob => blob.key)
-      .filter(key => String(key).startsWith("walmart-"));
-    const recentIds = [...new Set([...index, ...walmartIds])];
+    const recentIds = index;
     const now = Date.now();
 
     const CONCURRENCY = 400;
@@ -626,9 +572,7 @@ async function buildPublicFeed(
   const allDeals = [
     ...sellerDeals,
     ...amazonDeals,
-  ].map(publicDealOrNull)
-    .filter(Boolean)
-    .filter(deal => !isRestrictedContent(deal));
+  ].filter(deal => !isRestrictedContent(deal));
 
   const deduped =
     deduplicateDeals(allDeals);
@@ -675,7 +619,6 @@ function livePayload(payload) {
   return {
     ...payload,
     deals: (payload.deals || []).filter(deal => {
-      if (!publicDealOrNull(deal)) return false;
       if (isRestrictedContent(deal)) return false;
       const expiry = new Date(deal.expiresOn).getTime();
       if (deal.expiresOn && Number.isFinite(expiry) && expiry < now) return false;
@@ -750,4 +693,3 @@ export default async (
     );
   }
 };
-
