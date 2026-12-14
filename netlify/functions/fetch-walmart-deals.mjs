@@ -377,7 +377,13 @@ async function saveDeals(deals) {
   }
   let added = 0;
   for (const deal of deals) {
-    if (existingKeys.has(deal.id)) continue;
+    // Refresh existing importer records too. Older RSS records can remain
+    // pending forever if they were first saved without an image or with an
+    // expired timestamp.
+    if (existingKeys.has(deal.id)) {
+      await store.set(deal.id, JSON.stringify(deal));
+      continue;
+    }
     await store.set(deal.id, JSON.stringify(deal));
     if (!index.includes(deal.id)) index.unshift(deal.id);
     added++;
@@ -434,7 +440,9 @@ export default async function handler(req) {
   // makes a broken importer look like a successful hourly run in the dashboard.
   return run().then((result) => {
     console.log("Scheduled Walmart import:", JSON.stringify(result));
-    return result;
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
   });
 }
 
