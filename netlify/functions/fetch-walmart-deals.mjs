@@ -419,6 +419,7 @@ async function saveDeals(deals) {
     // expired timestamp.
     if (existingKeys.has(deal.id)) {
       await store.set(deal.id, JSON.stringify(deal));
+      if (!index.includes(deal.id)) index.unshift(deal.id);
       continue;
     }
     await store.set(deal.id, JSON.stringify(deal));
