@@ -24,7 +24,7 @@ async function flagSubmission(dealId, flagReason) {
   // Seller and Walmart deals are part of the public feed too. Clear the
   // durable cache so a shopper report removes the card on the next request.
   await getStore("public-deals-cache")
-    .delete("latest-deduped-v5")
+    .delete("latest-deduped-v6")
     .catch(() => {});
 
   return true;
@@ -136,7 +136,7 @@ async function flagAmazonDeal(
    * deal is removed on the next request.
    */
   await getStore("public-deals-cache")
-    .delete("latest-deduped-v5")
+    .delete("latest-deduped-v6")
     .catch(() => {});
 
   return true;
