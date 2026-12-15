@@ -108,6 +108,7 @@ body { margin: 0; background: var(--paper); font-family: 'Inter', sans-serif; co
 <div class="tab" data-status="rejected" onclick="setTab('rejected')">Rejected</div>
 <div class="tab tab--email" data-status="email" onclick="setTab('email')">📧 Email Deals</div>
 <div class="tab tab--review" data-status="needs-review" onclick="setTab('needs-review')">⚠️ Needs Review</div>
+<div class="tab" data-status="duplicates" onclick="setTab('duplicates')">♻️ Duplicates</div>
 <div class="tab tab--create" data-status="create" onclick="setTab('create')">➕ Create Post</div>
 </div>
 
@@ -120,6 +121,7 @@ body { margin: 0; background: var(--paper); font-family: 'Inter', sans-serif; co
 <span id="pending-actions-msg"></span>
 </div>
 <div id="submissions-list"></div>
+<div id="duplicates-list" style="display:none;"></div>
 <div id="amazon-flagged-list"></div>
 
 <div id="create-post-form" style="display:none;">
@@ -207,6 +209,7 @@ body { margin: 0; background: var(--paper); font-family: 'Inter', sans-serif; co
 let adminPassword = '';
 let allSubmissions = [];
 let flaggedAmazonDeals = [];
+let duplicateAudit = [];
 let currentTab = 'pending';
 let editingId = null;
 
@@ -293,6 +296,7 @@ document.getElementById('login-screen').style.display = 'none';
 document.getElementById('admin-page').style.display = 'block';
 
 await loadFlaggedDeals();
+await loadDuplicateAudit();
 renderList();
 
 } catch (err) {
@@ -305,6 +309,36 @@ loginButton.disabled = false;
 loginButton.textContent = loginButton.dataset.label || 'Login';
 }
 }
+}
+
+async function loadDuplicateAudit() {
+try {
+const res = await fetch('/api/get-duplicate-audit', {
+method: 'POST', headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({ password: adminPassword }),
+});
+const data = await res.json();
+duplicateAudit = data.duplicates || [];
+} catch (err) {
+duplicateAudit = [];
+}
+}
+
+function renderDuplicateAudit() {
+const container = document.getElementById('duplicates-list');
+if (!duplicateAudit.length) {
+container.innerHTML = '<div class="empty-state">No duplicate captures in the last 30 days.</div>';
+return;
+}
+container.innerHTML = `<p style="color:var(--ink-soft);font-size:13px;">Duplicates are skipped and retained here for 30 days. Existing deals are never deleted.</p>` + duplicateAudit.map(d => `
+<div class="submission-card">
+<div class="submission-card__body">
+<p class="submission-card__title">${escapeHtml(d.title || 'Untitled duplicate')} <span class="badge badge--rejected">skipped</span></p>
+<p class="submission-card__meta">ASIN: ${escapeHtml(d.asin || 'N/A')} · Price: ${escapeHtml(d.price || 'N/A')} · Code: ${escapeHtml(d.discountCode || 'none')}<br>
+<a href="${escapeHtml(d.url || '#')}" target="_blank" rel="noopener">View link</a><br>
+Detected: ${escapeHtml(new Date(d.detectedAt).toLocaleString())}<br>
+Retention until: ${escapeHtml(new Date(d.expiresAt).toLocaleString())}</p>
+</div></div>`).join('');
 }
 
 async function loadFlaggedDeals() {
@@ -333,12 +367,14 @@ t.classList.toggle('active', t.dataset.status === status);
 
 if (status === 'create') {
 document.getElementById('submissions-list').style.display = 'none';
+document.getElementById('duplicates-list').style.display = 'none';
 document.getElementById('amazon-flagged-list').style.display = 'none';
 document.getElementById('create-post-form').style.display = 'block';
 document.getElementById('admin-search').style.display = 'none';
 
 } else if (status === 'needs-review') {
 document.getElementById('submissions-list').style.display = 'block';
+document.getElementById('duplicates-list').style.display = 'none';
 document.getElementById('amazon-flagged-list').style.display = 'block';
 document.getElementById('create-post-form').style.display = 'none';
 document.getElementById('admin-search').style.display = 'block';
@@ -349,8 +385,17 @@ loadFlaggedDeals().then(() => {
   renderFlaggedAmazonDeals();
 });
 
+} else if (status === 'duplicates') {
+document.getElementById('submissions-list').style.display = 'none';
+document.getElementById('duplicates-list').style.display = 'block';
+document.getElementById('amazon-flagged-list').style.display = 'none';
+document.getElementById('create-post-form').style.display = 'none';
+document.getElementById('admin-search').style.display = 'none';
+loadDuplicateAudit().then(renderDuplicateAudit);
+
 } else {
 document.getElementById('submissions-list').style.display = 'block';
+document.getElementById('duplicates-list').style.display = 'none';
 document.getElementById('amazon-flagged-list').style.display = 'none';
 document.getElementById('create-post-form').style.display = 'none';
 document.getElementById('admin-search').style.display = 'block';
@@ -459,6 +504,7 @@ renderList();
 
 function renderList() {
 const container = document.getElementById('submissions-list');
+if (currentTab === 'duplicates') { renderDuplicateAudit(); return; }
 document.getElementById('pending-actions').style.display = currentTab === 'pending' && allSubmissions.some(s => s.status === 'pending') ? 'block' : 'none';
 let filtered;
 const query = (document.getElementById('submission-search')?.value || '').trim().toLowerCase();

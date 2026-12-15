@@ -887,6 +887,22 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const dedupKeys = getDedupKeys(draft);
   if (hasAnyDedupKey(dedupKeys, existingKeys)) {
     console.log(`[Phase 3] Duplicate skipped: ${[...dedupKeys].join(', ')}`);
+    const duplicateStore = getStore('duplicate-audit');
+    const now = new Date();
+    const auditId = `dup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await duplicateStore.setJSON(auditId, {
+      id: auditId,
+      detectedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      source: 'email',
+      title: draft.productName || '',
+      asin: draft.asin || null,
+      url: draft.amazonUrl || '',
+      price: draft.dealPrice || '',
+      discountCode: draft.discountCode || null,
+      dedupKeys: [...dedupKeys],
+      action: 'skipped',
+    });
     return null;
   }
   const isPromoUrl = /amazon\.com\/promocode\//i.test(draft.amazonUrl || '');
