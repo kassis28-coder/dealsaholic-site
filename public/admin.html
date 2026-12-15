@@ -205,6 +205,8 @@ let allSubmissions = [];
 let flaggedAmazonDeals = [];
 let currentTab = 'pending';
 let editingId = null;
+let submissionPage = 0;
+const SUBMISSION_PAGE_SIZE = 25;
 
 function compressImage(file, maxWidth = 800, maxHeight = 800, quality = 0.8) {
 return new Promise((resolve) => {
@@ -322,6 +324,7 @@ flaggedAmazonDeals = [];
 function setTab(status) {
 currentTab = status;
 editingId = null;
+submissionPage = 0;
 
 document.querySelectorAll('.tab').forEach(t => {
 t.classList.toggle('active', t.dataset.status === status);
@@ -450,6 +453,13 @@ editingId = editingId === id ? null : id;
 renderList();
 }
 
+function changeSubmissionPage(delta) {
+  if (editingId !== null && !confirm('Leave this page without saving the open edit?')) return;
+  editingId = null;
+  submissionPage = Math.max(0, submissionPage + delta);
+  renderList();
+}
+
 function renderList() {
 const container = document.getElementById('submissions-list');
 document.getElementById('pending-actions').style.display = currentTab === 'pending' && allSubmissions.some(s => s.status === 'pending') ? 'block' : 'none';
@@ -484,7 +494,12 @@ container.innerHTML =
 return;
 }
 
-container.innerHTML = filtered.map(s => {
+const total = filtered.length;
+const pageCount = Math.max(1, Math.ceil(total / SUBMISSION_PAGE_SIZE));
+submissionPage = Math.min(submissionPage, pageCount - 1);
+const start = submissionPage * SUBMISSION_PAGE_SIZE;
+const pager = `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0"><button type="button" class="btn btn--edit" onclick="changeSubmissionPage(-1)" ${submissionPage === 0 ? 'disabled' : ''}>Previous</button><span>${start + 1}–${Math.min(start + SUBMISSION_PAGE_SIZE, total)} of ${total}</span><button type="button" class="btn btn--edit" onclick="changeSubmissionPage(1)" ${submissionPage + 1 >= pageCount ? 'disabled' : ''}>Next</button></div>`;
+container.innerHTML = pager + filtered.slice(start, start + SUBMISSION_PAGE_SIZE).map(s => {
 const isEditing = editingId === s.id;
 const expiryDate = s.expiresOn ? s.expiresOn.split('T')[0] : '';
 const isEmail = s.source === 'email';
@@ -494,7 +509,7 @@ s.photoUrl || s.imageUrl || s.image
 
 return `
 <div class="submission-card" id="card-${s.id}">
-${displayImage ? `<img src="${displayImage}" alt="" onerror="this.style.display='none'">` : ''}
+${displayImage ? `<img loading="lazy" decoding="async" src="${displayImage}" alt="" onerror="this.style.display='none'">` : ''}
 
 <div class="submission-card__body">
 <p class="submission-card__title">
