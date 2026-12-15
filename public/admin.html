@@ -111,6 +111,10 @@ body { margin: 0; background: var(--paper); font-family: 'Inter', sans-serif; co
 <div class="tab tab--create" data-status="create" onclick="setTab('create')">➕ Create Post</div>
 </div>
 
+<div id="admin-search" style="margin: 0 0 20px;">
+<input type="search" id="submission-search" placeholder="Search deals by title, ASIN, retailer, code or link" aria-label="Search deals" oninput="renderList()" style="width:100%; font-family:Inter,sans-serif; font-size:14px; padding:11px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);">
+</div>
+
 <div id="pending-actions" style="display:none; margin: 0 0 16px;">
 <button class="btn btn--delete" onclick="clearPendingSubmissions()">🗑️ Clear all pending</button>
 <span id="pending-actions-msg"></span>
@@ -331,11 +335,13 @@ if (status === 'create') {
 document.getElementById('submissions-list').style.display = 'none';
 document.getElementById('amazon-flagged-list').style.display = 'none';
 document.getElementById('create-post-form').style.display = 'block';
+document.getElementById('admin-search').style.display = 'none';
 
 } else if (status === 'needs-review') {
 document.getElementById('submissions-list').style.display = 'block';
 document.getElementById('amazon-flagged-list').style.display = 'block';
 document.getElementById('create-post-form').style.display = 'none';
+document.getElementById('admin-search').style.display = 'block';
 
 renderList();
 
@@ -347,6 +353,7 @@ loadFlaggedDeals().then(() => {
 document.getElementById('submissions-list').style.display = 'block';
 document.getElementById('amazon-flagged-list').style.display = 'none';
 document.getElementById('create-post-form').style.display = 'none';
+document.getElementById('admin-search').style.display = 'block';
 renderList();
 }
 }
@@ -454,8 +461,12 @@ function renderList() {
 const container = document.getElementById('submissions-list');
 document.getElementById('pending-actions').style.display = currentTab === 'pending' && allSubmissions.some(s => s.status === 'pending') ? 'block' : 'none';
 let filtered;
+const query = (document.getElementById('submission-search')?.value || '').trim().toLowerCase();
 
-if (currentTab === 'email') {
+if (query) {
+// A search should cover the entire admin dataset, not only the selected tab.
+filtered = allSubmissions;
+} else if (currentTab === 'email') {
 filtered = allSubmissions.filter(s => s.source === 'email');
 
 } else if (currentTab === 'needs-review') {
@@ -472,15 +483,22 @@ s => s.status === currentTab && (currentTab === 'pending' || s.source !== 'email
 );
 }
 
+if (query) {
+filtered = filtered.filter(s => [
+  s.productTitle, s.title, s.asin, s.store, s.storeType, s.retailer,
+  s.discountCode, s.url, s.productUrl, s.id
+].some(value => String(value || '').toLowerCase().includes(query)));
+}
+
 if (filtered.length === 0 && currentTab !== 'needs-review') {
 container.innerHTML =
-'<div class="empty-state">No ' + currentTab + ' submissions.</div>';
+'<div class="empty-state">No deals found' + (query ? ' for “' + escapeHtml(query) + '”' : '') + '.</div>';
 return;
 }
 
 if (filtered.length === 0 && currentTab === 'needs-review') {
 container.innerHTML =
-'<div class="empty-state">No shopper-reported site deals.</div>';
+'<div class="empty-state">' + (query ? 'No deals found for “' + escapeHtml(query) + '”.' : 'No shopper-reported site deals.') + '</div>';
 return;
 }
 
