@@ -1,3 +1,10 @@
+# Keep the existing admin URL working. Netlify otherwise falls back to the public homepage for /admin.
+[[redirects]]
+  from = "/admin"
+  to = "/admin.html"
+  status = 200
+  force = true
+
 [build]
   publish = "public"
   functions = "netlify/functions"
