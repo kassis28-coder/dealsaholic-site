@@ -1,4 +1,4 @@
-import { getStore } from "@netlify/blobs";
+function withSocialUtm(url){try{const u=new URL(String(url));u.searchParams.set('utm_source','facebook');u.searchParams.set('utm_medium','social');u.searchParams.set('utm_campaign','deal_feed');return u.toString()}catch{return url}}\nimport { getStore } from "@netlify/blobs";
 
 // Stale lock timeout: if facebookProcessing=true but started >30 min ago,
 // the previous run crashed — treat as stale and clear the lock.
@@ -63,7 +63,7 @@ function buildCaption(deal) {
   if (deal.originalPrice) lines.push(`🏷️ Original Price: ${deal.originalPrice}`);
   if (deal.discount)      lines.push(`🔥 Save ${deal.discount}%`);
   lines.push(`🎟️ Promo Code: ${deal.discountCode || 'None'}`);
-  lines.push(`🔗 ${deal.url}`);
+  lines.push(`🔗 ${withSocialUtm(deal.url)}`);
   const expiry = formatExpiry(deal.expiresOn);
   if (expiry) lines.push(`⏰ Expires: ${expiry}`);
   lines.push('\n#ad');
@@ -76,7 +76,7 @@ function validateDeal(deal) {
   const errors = [];
   if (!deal.title)    errors.push('missing title');
   if (!deal.price)    errors.push('missing price');
-  if (!deal.url)      errors.push('missing url');
+  if (!withSocialUtm(deal.url))      errors.push('missing url');
   if (!deal.imageUrl) errors.push('missing imageUrl');
   return errors;
 }
@@ -92,7 +92,7 @@ async function isAlreadyPostedOnFacebook(deal, pageId, token) {
     if (!data.data || !Array.isArray(data.data)) return false;
     return data.data.some(post => {
       const msg = post.message || '';
-      return (deal.url && msg.includes(deal.url)) ||
+      return (withSocialUtm(deal.url) && msg.includes(withSocialUtm(deal.url))) ||
              (deal.title && msg.includes(deal.title));
     });
   } catch (err) {
@@ -177,7 +177,7 @@ export default async (_req, _context) => {
       console.warn(`${TAG} Deal ${id} — stale lock detected (${Math.round(ageMs / 60000)} min old). Clearing and retrying.`);
     }
 
-    if (!deal.url) continue;
+    if (!withSocialUtm(deal.url)) continue;
 
     // Do not let one incomplete record terminate the entire scheduled run.
     // Mark it as skipped and continue scanning for a publishable site deal.
@@ -218,7 +218,7 @@ export default async (_req, _context) => {
     originalPrice: targetDeal.originalPrice,
     discount: targetDeal.discount,
     discountCode: targetDeal.discountCode,
-    url: targetDeal.url,
+    url: withSocialUtm(targetDeal.url),
     imageUrl: targetDeal.imageUrl,
     expiresOn: targetDeal.expiresOn,
   }, null, 2));
@@ -250,12 +250,12 @@ export default async (_req, _context) => {
 
   // ── Convert to JoyInLink before publishing ────────────────────────────────
   const isAmazon = String(targetDeal.storeType || targetDeal.store || '').toLowerCase() === 'amazon'
-    || /amazon\./i.test(targetDeal.url || '');
-  const joylinkUrl = isAmazon ? await getJoyLinkUrl(targetDeal.url, targetDeal.asin || null) : null;
+    || /amazon\./i.test(withSocialUtm(targetDeal.url) || '');
+  const joylinkUrl = isAmazon ? await getJoyLinkUrl(withSocialUtm(targetDeal.url), targetDeal.asin || null) : null;
   if (isAmazon && !joylinkUrl) {
     console.warn(`${TAG} JoyInLink unavailable for deal ${targetId}; using raw Amazon URL.`);
   }
-  const postDeal = { ...targetDeal, url: joylinkUrl || targetDeal.url };
+  const postDeal = { ...targetDeal, url: joylinkUrl || withSocialUtm(targetDeal.url) };
 
   // ── Step 6: Post to Facebook ─────────────────────────────────────────────
   const previewCaption = buildCaption(postDeal);
