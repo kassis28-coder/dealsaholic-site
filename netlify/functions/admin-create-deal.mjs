@@ -361,7 +361,7 @@ export default async (req, context) => {
     } catch (e) { index = []; }
     index.unshift(id);
     await blobStore.setJSON("index", index);
-    await getStore("public-deals-cache").delete("latest-deduped-v5").catch(() => {});
+    await getStore("public-deals-cache").delete("latest-deduped-v6").catch(() => {});
 
     // ✅ NEW: Add to queue for Telegram/Facebook posting
     // Only queue if we have all required info

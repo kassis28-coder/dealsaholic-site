@@ -114,7 +114,7 @@ export default async (req) => {
 
     if (isAdultProduct(`${submission.productTitle} ${submission.productUrl}`)) {
       return new Response(
-        JSON.stringify({ error: "Adult products, sex toys, and sexually explicit products cannot be submitted." }),
+        JSON.stringify({ error: "Erotic products are not allowed. Please choose another product." }),
         { status: 422, headers: { "Content-Type": "application/json" } }
       );
     }
@@ -175,7 +175,9 @@ export default async (req) => {
     const isAmazon = isAmazonUrl(productUrl);
     const record = {
       id: submissionId,
-      status: "pending",
+      // Paid seller posts publish immediately after payment. The adult-content
+      // gate above is the hard stop before this record can be created.
+      status: "approved",
       submittedAt: new Date().toISOString(),
       paypalOrderId: orderId,
       packageKey,
@@ -204,6 +206,7 @@ export default async (req) => {
     } catch {}
     index.push(submissionId);
     await store.setJSON("index", index);
+    await getStore("public-deals-cache").delete("latest-deduped-v6").catch(() => {});
 
     if (pkg.posts > 1 && submission.sellerEmail) {
       await sendTokenEmail(
@@ -219,7 +222,7 @@ export default async (req) => {
       JSON.stringify({ 
         ok: true, 
         submissionId, 
-        status: "pending",
+        status: "approved",
         token: pkg.posts > 1 ? token : null,
         submitUrl: pkg.posts > 1 ? submitUrl : null,
         creditsRemaining: pkg.posts - 1,

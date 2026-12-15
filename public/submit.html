@@ -305,7 +305,7 @@
   <!-- Payment section (shown when no token) -->
   <div class="card" id="payment-section">
     <h2>3. Pay &amp; submit</h2>
-    <p class="hint">Your listing goes to manual review after payment. We'll only publish it once approved.</p>
+    <p class="hint">After payment, eligible products are published automatically.</p>
     <button id="pay-btn" onclick="startCheckout()">Pay with PayPal</button>
     <div id="status-msg" class="status-msg"></div>
   </div>
@@ -313,7 +313,7 @@
   <!-- Token submit section (shown when token is present) -->
   <div class="card" id="token-submit-section" style="display:none;">
     <h2>3. Submit your deal</h2>
-    <p class="hint">Your deal will go to review and be published once approved.</p>
+    <p class="hint">After submission, eligible products are published automatically.</p>
     <button id="submit-btn" onclick="submitWithToken()">🚀 Submit Deal</button>
     <div id="token-status-msg" class="status-msg"></div>
   </div>
@@ -495,7 +495,7 @@
       }
     }
     if (isAdultProduct(`${data.productTitle} ${data.productUrl}`)) {
-      const message = 'Adult products, sex toys, and sexually explicit products cannot be submitted.';
+      const message = 'Erotic products are not allowed. Please choose another product.';
       showTokenStatus(message, 'error');
       showStatus(message, 'error');
       return false;
@@ -565,7 +565,7 @@
     .then(r => r.json())
     .then(result => {
       if (result.ok) {
-        let msg = '✅ Payment received! Your deal is now pending review.';
+        let msg = '✅ Payment received! Your eligible deal is now live on Deals-Aholic.';
         if (result.creditsRemaining > 0 && result.submitUrl) {
           msg += `\n\n📋 You have ${result.creditsRemaining} more post${result.creditsRemaining !== 1 ? 's' : ''} remaining. Use this link to submit more deals:\n${result.submitUrl}\n\nSave this link! It's unique to you.`;
         }
