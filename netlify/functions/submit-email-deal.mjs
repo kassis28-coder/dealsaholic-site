@@ -46,6 +46,60 @@ function htmlToTextWithLines(html) {
     .trim();
 }
 
+function decodeQuotedPrintable(value) {
+  const binary = String(value || '')
+    .replace(/=\r?\n/g, '')
+    .replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  return Buffer.from(binary, 'latin1').toString('utf8');
+}
+
+function decodeMimePart(value, transferEncoding) {
+  const encoding = String(transferEncoding || '').toLowerCase().trim();
+  if (encoding === 'base64') {
+    try { return Buffer.from(String(value || '').replace(/\s+/g, ''), 'base64').toString('utf8'); }
+    catch { return String(value || ''); }
+  }
+  if (encoding === 'quoted-printable') return decodeQuotedPrintable(value);
+  return String(value || '');
+}
+
+export function parseRawMimeEmail(raw) {
+  const source = String(raw || '');
+  if (!/^\s*(?:Return-Path:|Received:|MIME-Version:|Content-Type:)/im.test(source)) {
+    return { html: source, text: '', email: source };
+  }
+
+  const headerEnd = source.search(/\r?\n\r?\n/);
+  if (headerEnd < 0) return { html: source, text: '', email: source };
+  const headers = source.slice(0, headerEnd);
+  const body = source.slice(headerEnd).replace(/^\r?\n\r?\n/, '');
+  const boundaryMatch = headers.match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  if (!boundaryMatch) {
+    const transfer = headers.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im)?.[1];
+    const decoded = decodeMimePart(body, transfer);
+    return { html: decoded, text: decoded, email: decoded };
+  }
+
+  const boundary = boundaryMatch[1] || boundaryMatch[2];
+  const parts = body.split(`--${boundary}`);
+  const htmlParts = [], textParts = [];
+  for (const part of parts) {
+    if (!part.trim() || /^--/.test(part.trim())) continue;
+    const partHeaderEnd = part.search(/\r?\n\r?\n/);
+    if (partHeaderEnd < 0) continue;
+    const partHeaders = part.slice(0, partHeaderEnd);
+    const partBody = part.slice(partHeaderEnd).replace(/^\r?\n\r?\n/, '');
+    const contentType = partHeaders.match(/^Content-Type:\s*([^;\r\n]+)/im)?.[1]?.toLowerCase() || '';
+    const transfer = partHeaders.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im)?.[1];
+    const decoded = decodeMimePart(partBody, transfer);
+    if (contentType.includes('text/html')) htmlParts.push(decoded);
+    else if (contentType.includes('text/plain')) textParts.push(decoded);
+  }
+  const html = htmlParts.join('\n');
+  const text = textParts.join('\n');
+  return { html, text, email: [html, text].filter(Boolean).join('\n') || body };
+}
+
 function decodeEmailImage(value) {
   return String(value || '')
     .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
@@ -108,6 +162,7 @@ function splitProductBlocks(text) {
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
     /(?:^|\n)\s*#\s*\d+\s*(?:\n|$)/g,
     /(?:^|\n)\s*\d+\s+Product\s*[Nn]ame\s*:/g,
+    /(?:^|\n)\s*\d+\s*[、]\s*["']?\s*(?:Product\s*)?(?:Name|Title)\s*[:：]/gi,
     /(?:^|\n)\s*\d+[.)]\s*(?:\n|$)/g,
     // Most seller feeds use a field label instead of a numeric heading.
     // Splitting here keeps every following field isolated to that product.
@@ -141,7 +196,7 @@ function cleanProductTitle(title) {
 
 function extractStructuredProductData(block) {
   const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
+  let titleLine = lines.findIndex(line => /^\s*["']?\s*(?:\d+\s*[、.)]\s*["']?\s*)?(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
   if (!isHeaderOnly && titleLine < 0) {
@@ -150,11 +205,13 @@ function extractStructuredProductData(block) {
   }
   if (!isHeaderOnly && titleLine >= 0) {
     const titleLines = [lines[titleLine]
+      .replace(/^\s*["']?\s*\d+\s*[、.)]\s*["']?\s*/u, '')
       .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]\s*/i, '')
-      .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
+      .replace(/^["']\s*/, '')];
+    titleLines[0] = titleLines[0].replace(/^\d{1,2}\s*%\s*off\s*/i, '');
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
-      if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
+      if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^Discount\b|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
       if (/^\$\s*\d+(?:\.\d{1,2})?\s+off\s+(?:with\s+)?code\s*[:：=\-]/i.test(line)) break;
       titleLines.push(line);
     }
@@ -1001,6 +1058,10 @@ export default async (req) => {
       rawHtml = f.get('htmlBody') || f.get('html') || ''; plainText = f.get('textBody') || f.get('text') || ''; emailText = f.get('emailText') || f.get('email') || '';
     } else {
       const t = await req.text(); rawHtml = t; emailText = t;
+      const parsedEmail = parseRawMimeEmail(t);
+      rawHtml = parsedEmail.html;
+      plainText = parsedEmail.text;
+      emailText = parsedEmail.email;
     }
 
     if (!rawHtml && !plainText && !emailText) {
