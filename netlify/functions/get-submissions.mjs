@@ -30,7 +30,7 @@ export default async (req) => {
     try {
       // Admin refreshes must show the just-saved record, not an edge-cached
       // copy of the index. This endpoint is admin-only, so correctness wins.
-      const existingIndex = await store.get("index", { type: "json", consistency: "strong" });
+      const existingIndex = await store.get("index", { type: "json" });
       if (Array.isArray(existingIndex)) index = existingIndex;
     } catch {
       // No submissions yet.
@@ -44,12 +44,12 @@ export default async (req) => {
     // of records through many sequential network rounds and made a correct
     // password look like it was still being verified. Keep memory bounded,
     // but use enough parallelism to return the admin list promptly.
-    const batchSize = 250;
+    const batchSize = 500;
     for (let offset = 0; offset < index.length; offset += batchSize) {
       const batch = index.slice(offset, offset + batchSize);
       const records = await Promise.all(batch.map(async (storageKey) => {
         try {
-          const record = await store.get(storageKey, { type: "json", consistency: "strong" });
+          const record = await store.get(storageKey, { type: "json" });
           // The index key is the authoritative Blob key. Legacy records can
           // contain a stale internal `id`, which made Edit submit an ID that
           // edit-submission could not find.
