@@ -46,60 +46,6 @@ function htmlToTextWithLines(html) {
     .trim();
 }
 
-function decodeQuotedPrintable(value) {
-  const binary = String(value || '')
-    .replace(/=\r?\n/g, '')
-    .replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  return Buffer.from(binary, 'latin1').toString('utf8');
-}
-
-function decodeMimePart(value, transferEncoding) {
-  const encoding = String(transferEncoding || '').toLowerCase().trim();
-  if (encoding === 'base64') {
-    try { return Buffer.from(String(value || '').replace(/\s+/g, ''), 'base64').toString('utf8'); }
-    catch { return String(value || ''); }
-  }
-  if (encoding === 'quoted-printable') return decodeQuotedPrintable(value);
-  return String(value || '');
-}
-
-export function parseRawMimeEmail(raw) {
-  const source = String(raw || '');
-  if (!/^\s*(?:Return-Path:|Received:|MIME-Version:|Content-Type:)/im.test(source)) {
-    return { html: source, text: '', email: source };
-  }
-
-  const headerEnd = source.search(/\r?\n\r?\n/);
-  if (headerEnd < 0) return { html: source, text: '', email: source };
-  const headers = source.slice(0, headerEnd);
-  const body = source.slice(headerEnd).replace(/^\r?\n\r?\n/, '');
-  const boundaryMatch = headers.match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
-  if (!boundaryMatch) {
-    const transfer = headers.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im)?.[1];
-    const decoded = decodeMimePart(body, transfer);
-    return { html: decoded, text: decoded, email: decoded };
-  }
-
-  const boundary = boundaryMatch[1] || boundaryMatch[2];
-  const parts = body.split(`--${boundary}`);
-  const htmlParts = [], textParts = [];
-  for (const part of parts) {
-    if (!part.trim() || /^--/.test(part.trim())) continue;
-    const partHeaderEnd = part.search(/\r?\n\r?\n/);
-    if (partHeaderEnd < 0) continue;
-    const partHeaders = part.slice(0, partHeaderEnd);
-    const partBody = part.slice(partHeaderEnd).replace(/^\r?\n\r?\n/, '');
-    const contentType = partHeaders.match(/^Content-Type:\s*([^;\r\n]+)/im)?.[1]?.toLowerCase() || '';
-    const transfer = partHeaders.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im)?.[1];
-    const decoded = decodeMimePart(partBody, transfer);
-    if (contentType.includes('text/html')) htmlParts.push(decoded);
-    else if (contentType.includes('text/plain')) textParts.push(decoded);
-  }
-  const html = htmlParts.join('\n');
-  const text = textParts.join('\n');
-  return { html, text, email: [html, text].filter(Boolean).join('\n') || body };
-}
-
 function decodeEmailImage(value) {
   return String(value || '')
     .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
@@ -162,7 +108,6 @@ function splitProductBlocks(text) {
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
     /(?:^|\n)\s*#\s*\d+\s*(?:\n|$)/g,
     /(?:^|\n)\s*\d+\s+Product\s*[Nn]ame\s*:/g,
-    /(?:^|\n)\s*\d+\s*[、]\s*["']?\s*(?:Product\s*)?(?:Name|Title)\s*[:：]/gi,
     /(?:^|\n)\s*\d+[.)]\s*(?:\n|$)/g,
     // Most seller feeds use a field label instead of a numeric heading.
     // Splitting here keeps every following field isolated to that product.
@@ -196,7 +141,7 @@ function cleanProductTitle(title) {
 
 function extractStructuredProductData(block) {
   const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  let titleLine = lines.findIndex(line => /^\s*["']?\s*(?:\d+\s*[、.)]\s*["']?\s*)?(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
+  let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
   if (!isHeaderOnly && titleLine < 0) {
@@ -205,13 +150,11 @@ function extractStructuredProductData(block) {
   }
   if (!isHeaderOnly && titleLine >= 0) {
     const titleLines = [lines[titleLine]
-      .replace(/^\s*["']?\s*\d+\s*[、.)]\s*["']?\s*/u, '')
       .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]\s*/i, '')
-      .replace(/^["']\s*/, '')];
-    titleLines[0] = titleLines[0].replace(/^\d{1,2}\s*%\s*off\s*/i, '');
+      .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
-      if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^Discount\b|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
+      if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
       if (/^\$\s*\d+(?:\.\d{1,2})?\s+off\s+(?:with\s+)?code\s*[:：=\-]/i.test(line)) break;
       titleLines.push(line);
     }
@@ -887,29 +830,11 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const dedupKeys = getDedupKeys(draft);
   if (hasAnyDedupKey(dedupKeys, existingKeys)) {
     console.log(`[Phase 3] Duplicate skipped: ${[...dedupKeys].join(', ')}`);
-    const duplicateStore = getStore('duplicate-audit');
-    const now = new Date();
-    const auditId = `dup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    await duplicateStore.setJSON(auditId, {
-      id: auditId,
-      detectedAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      source: 'email',
-      title: draft.productName || '',
-      asin: draft.asin || null,
-      url: draft.amazonUrl || '',
-      price: draft.dealPrice || '',
-      discountCode: draft.discountCode || null,
-      dedupKeys: [...dedupKeys],
-      action: 'skipped',
-    });
     return null;
   }
   const isPromoUrl = /amazon\.com\/promocode\//i.test(draft.amazonUrl || '');
   let { productName: title, dealPrice, originalPrice, imageUrl } = draft;
   let imageVerified = false;
-  const needsReviewBeforeEnrichment = Array.isArray(draft.validationIssues)
-    && draft.validationIssues.length > 0;
 
   if (isAdultProduct(title)) {
     console.warn(`[Adult filter] Blocked product before enrichment: "${title}"`);
@@ -921,7 +846,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // cannot win over a real product-page image.
   if (isLegacyAsinPlaceholderImage(imageUrl)) imageUrl = null;
 
-  if (!needsReviewBeforeEnrichment && isPromoUrl) {
+  if (isPromoUrl) {
     const promoProduct = await fetchPromoProductImage(draft.amazonUrl, title);
     if (promoProduct) {
       imageUrl = promoProduct.image;
@@ -941,9 +866,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // Always read the canonical product title. It is the independent signal
   // used to confirm that an email title and its selected image belong to the
   // same Amazon product before automatic approval.
-  const meta = needsReviewBeforeEnrichment
-    ? {}
-    : await fetchAmazonMeta(affiliateUrl);
+  const meta = await fetchAmazonMeta(affiliateUrl);
   title         = title         || meta.title         || null;
   // Prefer Amazon's canonical product-page image when available. Unlike a
   // proximity match in an email containing many products, this image is tied
@@ -965,7 +888,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // final focused attempt using the existing exhaustive product-image reader.
   // Do not manufacture the obsolete /images/P/ fallback: a missing image is
   // safer than storing Amazon's 1x1 placeholder as a deal photo.
-  if (!needsReviewBeforeEnrichment && !imageUrl && draft.asin) {
+  if (!imageUrl && draft.asin) {
     imageUrl = await fetchPromoAsinImage(draft.asin);
     imageVerified = Boolean(imageUrl);
   }
@@ -973,9 +896,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // affect manually uploaded images or any non-Amazon URL.
   imageUrl = toAmazonLargeImageUrl(imageUrl);
 
-  const reviewIssues = Array.isArray(draft.validationIssues)
-    ? [...draft.validationIssues]
-    : [];
+  const reviewIssues = [];
   if (!title) reviewIssues.push('missing title');
   if (!imageUrl) reviewIssues.push('missing image');
   // A direct Amazon product URL/ASIN ties the extracted email image to the
@@ -1074,10 +995,6 @@ export default async (req) => {
       rawHtml = f.get('htmlBody') || f.get('html') || ''; plainText = f.get('textBody') || f.get('text') || ''; emailText = f.get('emailText') || f.get('email') || '';
     } else {
       const t = await req.text(); rawHtml = t; emailText = t;
-      const parsedEmail = parseRawMimeEmail(t);
-      rawHtml = parsedEmail.html;
-      plainText = parsedEmail.text;
-      emailText = parsedEmail.email;
     }
 
     if (!rawHtml && !plainText && !emailText) {
@@ -1091,18 +1008,17 @@ export default async (req) => {
     console.log(`[Phase 1] Complete: ${drafts.length} drafts from ${urlsFound} URLs`);
 
     // ââ PHASE 2: Validate ââââââââââââââââââââââââââââââââââ
-    const draftsToProcess = [];
+    const validDrafts = [];
     for (let i = 0; i < drafts.length; i++) {
       const { valid, issues } = validateDraft(drafts[i], i);
-      drafts[i].validationIssues = issues;
-      draftsToProcess.push(drafts[i]);
-      if (!valid) console.warn(`[Phase 2] Product ${i + 1} queued for review:`, issues.join('; '));
+      if (valid) validDrafts.push(drafts[i]);
+      else console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; '));
     }
-    console.log(`[Phase 2] Complete: ${draftsToProcess.filter(d => d.validationIssues.length === 0).length}/${draftsToProcess.length} valid; ${draftsToProcess.filter(d => d.validationIssues.length > 0).length} queued for review`);
+    console.log(`[Phase 2] Complete: ${validDrafts.length}/${drafts.length} valid`);
 
-    if (draftsToProcess.length === 0) {
+    if (validDrafts.length === 0) {
       return new Response(JSON.stringify({
-        success: false, error: 'No Amazon products found in email',
+        success: false, error: 'No valid Amazon products found in email',
         amazonUrlsFound: urlsFound, draftsExtracted: drafts.length,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -1120,8 +1036,8 @@ export default async (req) => {
     const ids = [], deals = [], savedRecords = [];
     // Amazon metadata reads can take seconds each. Work in bounded groups and
     // checkpoint the index so a function timeout cannot strand saved blobs.
-    for (let offset = 0; offset < draftsToProcess.length; offset += 8) {
-      const group = draftsToProcess.slice(offset, offset + 8);
+    for (let offset = 0; offset < validDrafts.length; offset += 8) {
+      const group = validDrafts.slice(offset, offset + 8);
       const records = await Promise.all(group.map(async (draft) => {
         try { return await saveDraft(draft, store, indexArr, ids, deals, existingKeys); }
         catch (err) {
