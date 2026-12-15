@@ -835,6 +835,8 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const isPromoUrl = /amazon\.com\/promocode\//i.test(draft.amazonUrl || '');
   let { productName: title, dealPrice, originalPrice, imageUrl } = draft;
   let imageVerified = false;
+  const needsReviewBeforeEnrichment = Array.isArray(draft.validationIssues)
+    && draft.validationIssues.length > 0;
 
   if (isAdultProduct(title)) {
     console.warn(`[Adult filter] Blocked product before enrichment: "${title}"`);
@@ -846,7 +848,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // cannot win over a real product-page image.
   if (isLegacyAsinPlaceholderImage(imageUrl)) imageUrl = null;
 
-  if (isPromoUrl) {
+  if (!needsReviewBeforeEnrichment && isPromoUrl) {
     const promoProduct = await fetchPromoProductImage(draft.amazonUrl, title);
     if (promoProduct) {
       imageUrl = promoProduct.image;
@@ -866,7 +868,9 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // Always read the canonical product title. It is the independent signal
   // used to confirm that an email title and its selected image belong to the
   // same Amazon product before automatic approval.
-  const meta = await fetchAmazonMeta(affiliateUrl);
+  const meta = needsReviewBeforeEnrichment
+    ? {}
+    : await fetchAmazonMeta(affiliateUrl);
   title         = title         || meta.title         || null;
   // Prefer Amazon's canonical product-page image when available. Unlike a
   // proximity match in an email containing many products, this image is tied
@@ -888,7 +892,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // final focused attempt using the existing exhaustive product-image reader.
   // Do not manufacture the obsolete /images/P/ fallback: a missing image is
   // safer than storing Amazon's 1x1 placeholder as a deal photo.
-  if (!imageUrl && draft.asin) {
+  if (!needsReviewBeforeEnrichment && !imageUrl && draft.asin) {
     imageUrl = await fetchPromoAsinImage(draft.asin);
     imageVerified = Boolean(imageUrl);
   }
@@ -896,7 +900,9 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // affect manually uploaded images or any non-Amazon URL.
   imageUrl = toAmazonLargeImageUrl(imageUrl);
 
-  const reviewIssues = [];
+  const reviewIssues = Array.isArray(draft.validationIssues)
+    ? [...draft.validationIssues]
+    : [];
   if (!title) reviewIssues.push('missing title');
   if (!imageUrl) reviewIssues.push('missing image');
   // A direct Amazon product URL/ASIN ties the extracted email image to the
@@ -1008,17 +1014,18 @@ export default async (req) => {
     console.log(`[Phase 1] Complete: ${drafts.length} drafts from ${urlsFound} URLs`);
 
     // ââ PHASE 2: Validate ââââââââââââââââââââââââââââââââââ
-    const validDrafts = [];
+    const draftsToProcess = [];
     for (let i = 0; i < drafts.length; i++) {
       const { valid, issues } = validateDraft(drafts[i], i);
-      if (valid) validDrafts.push(drafts[i]);
-      else console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; '));
+      drafts[i].validationIssues = issues;
+      draftsToProcess.push(drafts[i]);
+      if (!valid) console.warn(`[Phase 2] Product ${i + 1} queued for review:`, issues.join('; '));
     }
-    console.log(`[Phase 2] Complete: ${validDrafts.length}/${drafts.length} valid`);
+    console.log(`[Phase 2] Complete: ${draftsToProcess.filter(d => d.validationIssues.length === 0).length}/${draftsToProcess.length} valid; ${draftsToProcess.filter(d => d.validationIssues.length > 0).length} queued for review`);
 
-    if (validDrafts.length === 0) {
+    if (draftsToProcess.length === 0) {
       return new Response(JSON.stringify({
-        success: false, error: 'No valid Amazon products found in email',
+        success: false, error: 'No Amazon products found in email',
         amazonUrlsFound: urlsFound, draftsExtracted: drafts.length,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -1036,8 +1043,8 @@ export default async (req) => {
     const ids = [], deals = [], savedRecords = [];
     // Amazon metadata reads can take seconds each. Work in bounded groups and
     // checkpoint the index so a function timeout cannot strand saved blobs.
-    for (let offset = 0; offset < validDrafts.length; offset += 8) {
-      const group = validDrafts.slice(offset, offset + 8);
+    for (let offset = 0; offset < draftsToProcess.length; offset += 8) {
+      const group = draftsToProcess.slice(offset, offset + 8);
       const records = await Promise.all(group.map(async (draft) => {
         try { return await saveDraft(draft, store, indexArr, ids, deals, existingKeys); }
         catch (err) {
