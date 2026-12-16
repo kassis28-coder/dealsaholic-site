@@ -707,7 +707,9 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
   const imageSource = [rawHtml, emailText, plainText].filter(Boolean).join('\n');
   const cdnImages = extractCdnImages(imageSource);
   const combined = rawHtml + '\n' + (plainText || '') + '\n' + (emailText || '');
-  const structuredText = plainText || emailText || htmlToTextWithLines(rawHtml);
+  // Normalize explicit bold field labels before splitting, so neighboring offers stay separate.
+  const structuredText = (plainText || emailText || htmlToTextWithLines(rawHtml))
+    .replace(/^([ \t]*)\*\*((?:(?:Product\s*)?(?:Name|Title)|(?:After\s+the\s+discount|Original|Regular|Deal|Final|Sale|Discount|Product)\s*Price|(?:Promo|Coupon|Discount)\s+Code|Code)\s*[:：])\*\*/gim, '$1$2');
   const blocks = splitProductBlocks(structuredText);
   const blockedAdultUrls = new Set();
   const drafts = [];
