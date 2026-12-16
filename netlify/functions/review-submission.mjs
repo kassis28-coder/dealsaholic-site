@@ -32,7 +32,7 @@ export default async (req) => {
     }
 
     const store = getStore("submissions");
-    const record = await store.get(submissionId, { type: "json" });
+    const record = await store.get(submissionId, { type: "json", consistency: "strong" });
 
     if (!record) {
       return new Response(
