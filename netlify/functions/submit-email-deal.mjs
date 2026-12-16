@@ -1001,11 +1001,11 @@ export default async (req) => {
     console.log(`[Phase 1] Complete: ${drafts.length} drafts from ${urlsFound} URLs`);
 
     // ââ PHASE 2: Validate ââââââââââââââââââââââââââââââââââ
-    const validDrafts = [];
+    const validDrafts = [], rejectedDrafts = [];
     for (let i = 0; i < drafts.length; i++) {
       const { valid, issues } = validateDraft(drafts[i], i);
       if (valid) validDrafts.push(drafts[i]);
-      else console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; '));
+      else { rejectedDrafts.push({ asin: drafts[i].asin, url: drafts[i].amazonUrl, issues }); console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; ')); }
     }
     console.log(`[Phase 2] Complete: ${validDrafts.length}/${drafts.length} valid`);
 
@@ -1013,6 +1013,7 @@ export default async (req) => {
       return new Response(JSON.stringify({
         success: false, error: 'No valid Amazon products found in email',
         amazonUrlsFound: urlsFound, draftsExtracted: drafts.length,
+        summary: { extracted: drafts.length, saved: 0, approved: 0, pending: 0, duplicates: 0, rejected: rejectedDrafts.length, blocked: 0, failed: 0 }, rejectedDrafts,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
@@ -1027,13 +1028,21 @@ export default async (req) => {
     console.log(`[Phase 3] Existing deal keys: ${existingKeys.size}`);
 
     const ids = [], deals = [], savedRecords = [];
+    const failedDrafts = [];
+    let duplicates = 0, blocked = 0;
     // Amazon metadata reads can take seconds each. Work in bounded groups and
     // checkpoint the index so a function timeout cannot strand saved blobs.
     for (let offset = 0; offset < validDrafts.length; offset += 8) {
       const group = validDrafts.slice(offset, offset + 8);
       const records = await Promise.all(group.map(async (draft) => {
-        try { return await saveDraft(draft, store, indexArr, ids, deals, existingKeys); }
+        try {
+          if (hasAnyDedupKey(getDedupKeys(draft), existingKeys)) { duplicates++; return null; }
+          const record = await saveDraft(draft, store, indexArr, ids, deals, existingKeys);
+          if (!record) blocked++;
+          return record;
+        }
         catch (err) {
+          failedDrafts.push({ asin: draft.asin, url: draft.amazonUrl, error: String(err.message || err) });
           console.error(`[Phase 3] Failed to save ${draft.amazonUrl}:`, err.message);
           return null;
         }
@@ -1053,6 +1062,8 @@ export default async (req) => {
 
     return new Response(JSON.stringify({
       success: true, count: savedRecords.length, ids, deals, amazonUrlsFound: urlsFound,
+      summary: { extracted: drafts.length, saved: savedRecords.length, approved: savedRecords.filter(r => r.status === 'approved').length, pending: savedRecords.filter(r => r.status === 'pending').length, duplicates, rejected: rejectedDrafts.length, blocked, failed: failedDrafts.length },
+      rejectedDrafts, failedDrafts,
       telegramMessage, facebookMessage,
       title: first?.productTitle || null, price: first?.price || null,
       originalPrice: first?.originalPrice || null, url: first?.productUrl || null, imageUrl: first?.image || null,
