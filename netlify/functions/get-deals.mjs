@@ -280,6 +280,14 @@ function deduplicateDeals(candidates) {
   return deduped;
 }
 
+function isConfirmedCatalogNoise(deal) {
+ const title=String(deal.title||deal.productTitle||"").trim();
+ if(/^my\+orders delivery,buy it now,cancel my\+order,/i.test(title))return true;
+ const url=String(deal.url||deal.productUrl||"");
+ const walmartSearch=/^https:\/\/(?:www\.)?walmart\.com\/search(?:[/?#]|$)/i.test(url)||(/^https:\/\/goto\.walmart\.com\//i.test(url)&&/https(?::|%3a)(?:\/|%2f){2}(?:www\.)?walmart\.com(?:\/|%2f)search(?:[/?#]|%3f|$)/i.test(url));
+ return walmartSearch && /(?:@\s*(?:amz|amazon)\b|\b(?:with|w\/)\s*(?:amazon\s+)?prime\b)/i.test(title);
+}
+
 function isRestrictedContent(deal) {
   const text = String([
     deal.title,
@@ -572,7 +580,7 @@ async function buildPublicFeed(
   const allDeals = [
     ...sellerDeals,
     ...amazonDeals,
-  ].filter(deal => !isRestrictedContent(deal));
+  ].filter(deal => !isRestrictedContent(deal) && !isConfirmedCatalogNoise(deal));
 
   const deduped =
     deduplicateDeals(allDeals);
@@ -619,7 +627,7 @@ function livePayload(payload) {
   return {
     ...payload,
     deals: (payload.deals || []).filter(deal => {
-      if (isRestrictedContent(deal)) return false;
+      if (isRestrictedContent(deal) || isConfirmedCatalogNoise(deal)) return false;
       const expiry = new Date(deal.expiresOn).getTime();
       if (deal.expiresOn && Number.isFinite(expiry) && expiry < now) return false;
       // Seller records are governed by expiresOn, not the Amazon import window.
