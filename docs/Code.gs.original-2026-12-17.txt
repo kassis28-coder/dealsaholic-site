@@ -1,0 +1,108 @@
+/**
+ * DealEmailAutoProcessor - runs every 3 hours
+ * Finds unread deal emails → POSTs to extraction engine → marks read
+ */
+
+const ENGINE_URL = 'https://deals-aholic.com/api/submit-email-deal-background';
+const LABEL_DONE  = 'deal-processed';
+const MAX_EMAILS  = 12;
+//test
+function resetDealLabels() {
+  const label = GmailApp.getUserLabelByName(LABEL_DONE);
+    if (!label) { Logger.log('Label not found'); return; }
+      const threads = GmailApp.search('label:' + LABEL_DONE + ' after:2026/7/21', 0, 20);
+        Logger.log('Found ' + threads.length + ' threads to reset');
+          for (const thread of threads) {
+              thread.removeLabel(label);
+                  thread.markUnread();
+                    }
+                      Logger.log('Done');
+                      }
+                      
+function processUnreadDealEmails() {
+  let doneLabel = GmailApp.getUserLabelByName(LABEL_DONE);
+  if (!doneLabel) doneLabel = GmailApp.createLabel(LABEL_DONE);
+
+  const threads = GmailApp.search('is:unread -label:' + LABEL_DONE + ' in:inbox', 0, MAX_EMAILS);
+  Logger.log('Threads to check: ' + threads.length);
+
+  let processed = 0;
+
+  for (const thread of threads) {
+    const msg      = thread.getMessages()[0];
+    const subject  = msg.getSubject();
+    const htmlBody = msg.getBody();
+    const textBody = msg.getPlainBody();
+
+    if (!isDealEmail(subject, textBody)) {
+      Logger.log('SKIP (not a deal): ' + subject);
+      thread.addLabel(doneLabel);
+      thread.markRead();
+      continue;
+    }
+
+    Logger.log('PROCESSING: ' + subject);
+
+    try {
+  const result = postToEngine(htmlBody, textBody, subject);
+
+  if (result.summary) {
+    Logger.log('Saved: ' + result.summary.saved + ' | Skipped: ' + result.summary.skipped);
+  } else {
+    Logger.log('Response: ' + JSON.stringify(result));
+  }
+
+  processed++;
+
+
+  
+} catch (e) {
+  Logger.log('ERROR: ' + e.message);
+  continue;
+}
+
+    thread.addLabel(doneLabel);
+    thread.markRead();
+  }
+
+  Logger.log('Done. Processed: ' + processed);
+}
+
+function isDealEmail(subject, textBody) {
+  const text = (subject + ' ' + textBody).toLowerCase();
+  return /amazon\.com\//.test(text) && /\b(deal|off|code|discount|promo)\b/.test(text);
+}
+
+function postToEngine(htmlBody, textBody, subject) {
+  const res = UrlFetchApp.fetch(ENGINE_URL, {
+    method:             'post',
+    contentType:        'application/json',
+    payload: JSON.stringify({ htmlBody: (htmlBody || '').slice(0, 43000), textBody: (textBody || '').slice(0, 12000), subject: (subject || '').slice(0, 500) }),
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  if (code < 200 || code >= 300) {
+  throw new Error('HTTP ' + code + ': ' + res.getContentText().slice(0, 200));
+}
+
+if (code === 202) Utilities.sleep(32000); // Prevent overlapping jobs from racing duplicate checks.
+return code === 202 ? { success: true, queued: true } : JSON.parse(res.getContentText());
+return code === 202 ? { success: true, queued: true } : JSON.parse(res.getContentText());
+}
+
+function setupTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'processUnreadDealEmails')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+
+  ScriptApp.newTrigger('processUnreadDealEmails')
+    .timeBased()
+    .everyHours(3)
+    .create();
+
+  Logger.log('Trigger set: every 3 hours');
+}
+
+function runNow() {
+processUnreadDealEmails();
+}

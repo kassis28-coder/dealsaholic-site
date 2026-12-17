@@ -27,6 +27,24 @@ test('invalid offers do not create misleading duplicate keys', () => {
   assert.equal(queue.items[0].key, null);
 });
 
+test('failed products remain retryable until three attempts are exhausted', () => {
+  const queue = planEmail([offer('B000000001')]);
+  let batch = nextBatch(queue);
+  batch[0].item.attempts = 1;
+  applyResults(queue, [{ index: batch[0].index, state: 'failed' }]);
+  assert.equal(complete(queue), false);
+  batch = nextBatch(queue);
+  assert.equal(batch.length, 1);
+  batch[0].item.attempts = 2;
+  applyResults(queue, [{ index: batch[0].index, state: 'failed' }]);
+  assert.equal(complete(queue), false);
+  batch = nextBatch(queue);
+  batch[0].item.attempts = 3;
+  applyResults(queue, [{ index: batch[0].index, state: 'failed' }]);
+  assert.equal(nextBatch(queue).length, 0);
+  assert.equal(complete(queue), true);
+});
+
 test('only a matching, fresh $50 payment creates VIP access through its paid period', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
   const paidAt = new Date(now - 60_000).toISOString();
