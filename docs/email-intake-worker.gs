@@ -161,10 +161,16 @@ function emailFinalizeJob_(active,receipt) {
     var queue=emailReadJson_(props.getProperty(EMAIL_IMPORT_QUEUE_))||[];
     props.setProperty(EMAIL_IMPORT_QUEUE_,JSON.stringify(queue.filter(function(q){return q.id!==active.id;})));
     var thread=GmailApp.getThreadById(active.threadId);
-    if(thread){thread.removeLabel(emailLabel_(EMAIL_IMPORT_LABEL_QUEUED_));thread.addLabel(emailLabel_(EMAIL_IMPORT_LABEL_DONE_));thread.markRead();}
+    if(thread){
+      var message=thread.getMessages().filter(function(m){return m.getId()===active.id;})[0];
+      if(message)message.markRead();
+      if(!thread.getMessages().some(function(m){return m.isUnread();})){
+        thread.removeLabel(emailLabel_(EMAIL_IMPORT_LABEL_QUEUED_));thread.addLabel(emailLabel_(EMAIL_IMPORT_LABEL_DONE_));
+      }
+    }
   } else {
     var threadReview=GmailApp.getThreadById(active.threadId);
-    if(threadReview){threadReview.removeLabel(emailLabel_(EMAIL_IMPORT_LABEL_QUEUED_));threadReview.addLabel(emailLabel_(EMAIL_IMPORT_LABEL_REVIEW_));thread.markRead();}
+    if(threadReview){threadReview.removeLabel(emailLabel_(EMAIL_IMPORT_LABEL_QUEUED_));threadReview.addLabel(emailLabel_(EMAIL_IMPORT_LABEL_REVIEW_));}
     var queueReview=emailReadJson_(props.getProperty(EMAIL_IMPORT_QUEUE_))||[];
     props.setProperty(EMAIL_IMPORT_QUEUE_,JSON.stringify(queueReview.filter(function(q){return q.id!==active.id;})));
   }
@@ -187,6 +193,7 @@ function emailVipSync_() {
   if(!secret||secret.length<32)throw new Error('VIP_SYNC_SECRET not configured');
   var data=emailRequest_('/vip-membership-sync','post',{action:'list'},secret);
   if(!Array.isArray(data.members)||!Array.isArray(data.welcome))throw new Error('Invalid VIP response');
+  if(PropertiesService.getScriptProperties().getProperty('VIP_WELCOME_ENABLED')!=='true')return data.members;
   data.welcome.slice(0,20).forEach(function(w){
     try{
       var subject='Welcome to Deals-Aholic VIP — '+w.id;
