@@ -82,3 +82,20 @@ function syncVipMemberships(){
     return data.members;
   }finally{lock.releaseLock();}
 }
+
+// Select the next email only after the current email has finished.
+// Membership priority applies to waiting messages, never interrupts active work.
+function vipSelectNextEmail_(queue,activeId,members,now){
+  if(activeId){
+    const active=queue.find(q=>q.id===activeId&&q.state!=='completed');
+    if(active)return active;
+    // Missing checkpoint requires review, not starting another email.
+    if(!queue.some(q=>q.id===activeId&&q.state==='completed'))throw new Error('Active email checkpoint missing');
+  }
+  const pending=queue.filter(q=>q.state==='queued'||q.state==='in-progress');
+  if(pending.some(q=>q.state==='in-progress'))throw new Error('Unclaimed active email requires reconciliation');
+  return pending.sort((a,b)=>{
+    const priority=q=>vipIsActive_(members,q.sender,now)?1:0;
+    return priority(b)-priority(a)||Number(a.receivedAt)-Number(b.receivedAt)||String(a.id).localeCompare(String(b.id));
+  })[0]||null;
+}
