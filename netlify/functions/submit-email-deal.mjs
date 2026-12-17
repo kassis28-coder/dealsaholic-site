@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 13829)
-Total output lines: 1101
-
 import { getStore } from "@netlify/blobs";
 
 const AFFILIATE_TAG = process.env.AMAZON_PARTNER_TAG || 'daholic-20';
@@ -505,7 +502,168 @@ async function fetchPromoProductImage(promoUrl, parsedTitle) {
       const image = imageFromPromoCard(match[2]);
       if (!asin) continue;
 
-      const af…1829 tokens truncated…unction extractImageForProduct(rawHtml, cdnImages, asin, url) {
+      const afterCard = html.slice(match.index + match[0].length, match.index + match[0].length + 8000);
+      const title = decodeHtmlAttribute(afterCard.match(/class=["'][^"']*\btitleLink\b[^"']*["'][^>]*>[\s\S]{0,800}?class=["'][^"']*\ba-truncate-full\b[^"']*["'][^>]*>([^<]+)/i)?.[1] || '');
+      cards.push({ asin, image, title });
+    }
+    if (!cards.length) {
+      console.log('[Promo image] No valid product cards found');
+      return null;
+    }
+
+    const best = cards.reduce((current, card) =>
+      titleMatchScore(parsedTitle, card.title) > titleMatchScore(parsedTitle, current.title) ? card : current
+    );
+    best.image = best.image || await fetchPromoAsinImage(best.asin);
+    if (!best.image) {
+      console.log(`[Promo image] Product ${best.asin} found but none of its image variables were usable`);
+      return null;
+    }
+    console.log(`[Promo image] ${cards.length} cards; matched "${best.title || '[first card]'}" → ${best.asin}; image=${best.image}`);
+    return best;
+  } catch (error) {
+    console.log(`[Promo image] lookup failed: ${error.message}`);
+    return null;
+  }
+}
+
+// âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+// PER-PRODUCT CONTEXT WINDOW (+-600 chars around each URL)
+// âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+
+function getProductContext(rawHtml, plainText, url, asin) {
+  const terms = [url, ...(asin ? [asin] : [])];
+  const urlPat = /https?:\/\/(?:www\.)?(?:amazon\.com|amzn\.to|amzn\.com|a\.co)[^\s"'<>)]+/gi;
+
+  for (const source of [plainText || '', rawHtml || '']) {
+    if (!source) continue;
+    const urlBoundaries = [];
+    let match;
+    while ((match = urlPat.exec(source)) !== null) urlBoundaries.push({ pos: match.index, end: match.index + match[0].length });
+    urlPat.lastIndex = 0;
+
+    for (const term of terms) {
+      const idx = source.indexOf(term);
+      if (idx >= 0) {
+        const prev = urlBoundaries.filter(item => item.end <= idx).slice(-1)[0];
+        const next = urlBoundaries.find(item => item.pos > idx);
+        const start = prev ? prev.end : Math.max(0, idx - 3000);
+        const end = next ? next.pos : Math.min(source.length, idx + term.length + 3000);
+        const context = source.slice(start, end);
+        return source === rawHtml ? htmlToTextWithLines(context) : context;
+      }
+    }
+  }
+
+  // Fallback: stripped HTML or plain text
+  const stripped = htmlToTextWithLines(rawHtml);
+  const W = 600;
+  for (const src of [stripped, plainText || '']) {
+    for (const term of terms) {
+      const idx = src.indexOf(term);
+      if (idx >= 0) return src.slice(Math.max(0, idx - W), idx + term.length + W);
+    }
+  }
+  return '';
+}
+
+// âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+// FIELD EXTRACTORS
+// Each receives only THIS product's context window.
+// If a field is not found, return null.
+// Never read from the full email or another product's context.
+// âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+
+function extractTitle(context, url) {
+  const urlPos = url ? context.indexOf(url) : -1;
+  const region = urlPos > 0 ? context.slice(0, urlPos) : context;
+  const lines = region
+    .split(/[\n\r]+/)
+    .map(l => l.replace(/[*_#>]+/g, ' ').trim())
+    .filter(l =>
+      l.length >= 15 && l.length <= 200 &&
+      /[a-zA-Z]{4}/.test(l) &&
+      !/^\$/.test(l) &&
+      !/^https?:/.test(l) &&
+      !/^\d+(\.\d+)?$/.test(l) &&
+      !/^\d[\d.\-]*\s*\(Reg/i.test(l) &&
+      !/^[\d.\-\s]+$/.test(l.replace(/Reg\.\d[\d.\-]*/gi,'').replace(/[()]/g,'').trim())
+    );
+  const title = cleanProductTitle(lines[lines.length - 1] || '');
+  return title || null;
+}
+
+function extractPrice(context) {
+  const patterns = [
+    /\b(\d{1,4}\.\d{2})(?:\s*[-]\s*\d+\.\d{2})?\s*\(Reg\./i,
+    /(?:deal|sale|now|only|get\s+it\s+for)[:\s]+\$\s*([\d,]+\.?\d*)/i,
+    /price[:\s]+\$\s*([\d,]+\.?\d*)/i,
+    /(?:^|\s)\$\s*([\d,]+\.\d{2})(?!\s*(?:off|discount|save|was|original|reg|before))/m,
+  ];
+  for (const p of patterns) {
+    const m = context.match(p);
+    if (m?.[1]) {
+      const val = parseDollar(m[1]);
+      if (val && val > 0.5 && val < 10000) return `$${val.toFixed(2)}`;
+    }
+  }
+  return null;
+}
+
+function extractOriginalPrice(context) {
+  const patterns = [
+    /\(Reg\.\s*(\d+\.?\d*)(?:\s*[-]\s*\d+\.?\d*)?\)/i,
+    /(?:was|original|reg(?:ular)?|list|retail|msrp|normally|before)[:\s]*\$\s*([\d,]+\.?\d*)/i,
+    /\$\s*([\d,]+\.\d{2})\s*(?:->|before)/i,
+  ];
+  for (const p of patterns) {
+    const m = context.match(p);
+    if (m?.[1]) {
+      const val = parseDollar(m[1]);
+      if (val && val > 0.5 && val < 10000) return `$${val.toFixed(2)}`;
+    }
+  }
+  return null;
+}
+
+function extractPromoCode(context) {
+  // STRICT: only this product's context window â never the full email.
+  const STOP = new Set([
+    'GET', 'USE', 'THE', 'FOR', 'AND', 'WITH', 'OFF', 'CODE', 'PROMO',
+    'DISCOUNT', 'COUPON', 'DEAL', 'SALE', 'SAVE', 'CLIP', 'CHECK', 'VIEW',
+    'MORE', 'SHOP', 'FREE', 'FAST', 'BEST', 'CLICK', 'HERE', 'LINK',
+    'ITEM', 'OFFER', 'PRICE', 'AMAZON', 'CHECKOUT',
+  ]);
+  const patterns = [
+    /(?:code|coupon|promo|discount|voucher)[:\s=]+\[?([A-Z0-9]{4,20})\]?/i,
+    /apply\s+(?:code\s+)?["']?([A-Z0-9]{5,20})["']?\s+at/i,
+    /use\s+(?:code\s+)?["']?([A-Z0-9]{5,20})["']?(?:\s|$)/i,
+    /enter\s+(?:code\s+)?["']?([A-Z0-9]{5,20})["']/i,
+  ];
+  for (const p of patterns) {
+    const m = context.match(p);
+    if (m?.[1] && !STOP.has(m[1].toUpperCase())) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+function extractExpirationDate(context) {
+  const patterns = [
+    /(?:expires?|valid\s+(?:through|until|thru)|ends?|offer\s+ends?)\s*:?\s*([A-Za-z]+\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?)/i,
+    /\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?)\b/i,
+    /\b(\d{1,2}\/\d{1,2}\/\d{2,4})\b/,
+  ];
+  for (const p of patterns) {
+    const m = context.match(p);
+    if (m?.[1]) {
+      const d = new Date(m[1]);
+      if (!isNaN(d.getTime()) && d.getFullYear() >= new Date().getFullYear()) return d.toISOString();
+    }
+  }
+  return null;
+}
+
+function extractImageForProduct(rawHtml, cdnImages, asin, url) {
   if (!cdnImages.length) return null;
   // 1. ASIN match (most reliable)
   if (asin) {
