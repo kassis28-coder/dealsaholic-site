@@ -1,9 +1,12 @@
 import { postPendingDeals } from "./post-to-facebook-101savings.mjs";
 
-// One approved, image-backed, non-duplicate deal every ten minutes.
-// This caps 101 Savings at six posts per hour without touching the existing
-// DealsAholic Facebook scheduler or its state flags.
+// One eligible deal every half hour during New York posting hours.
 export default async function handler() {
+  // Netlify cron runs in UTC. Observe New York daylight saving time.
+  const localHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23"
+  }).format(new Date());
+  if (Number(localHour) < 6) return new Response(null, { status: 204 });
   try {
     // Scan the approved deals already published through the site collection.
     // This deliberately does not use the small deals/latest import batch.
@@ -16,5 +19,5 @@ export default async function handler() {
 }
 
 export const config = {
-  schedule: "*/10 * * * *",
+  schedule: "10,40 0-4,10-23 * * *",
 };

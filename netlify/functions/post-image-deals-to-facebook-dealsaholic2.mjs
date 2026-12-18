@@ -572,6 +572,11 @@ function jsonResponse(obj) {
 
 // ---- main handler ---------------------------------------------------------
 export default async function handler() {
+  // Netlify cron runs in UTC. Observe New York daylight saving time.
+  const localHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23"
+  }).format(new Date());
+  if (Number(localHour) < 6) return new Response(null, { status: 204 });
   const log = (...args) => console.log(TAG, ...args);
 
   if (!PAGE_ID || !PAGE_TOKEN) {
@@ -794,7 +799,5 @@ export default async function handler() {
 }
 
 export const config = {
-  // Match the 101 Savings cadence: one eligible deal every ten minutes,
-  // capped at six posts per hour by the scheduler itself.
-  schedule: "*/10 * * * *",
+  schedule: "5,35 0-4,10-23 * * *",
 };
