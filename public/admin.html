@@ -209,7 +209,7 @@ let submissionPage = 0;
 const SUBMISSION_PAGE_SIZE = 25;
 
 function compressImage(file, maxWidth = 800, maxHeight = 800, quality = 0.8) {
-return new Promise((resolve) => {
+return new Promise((resolve, reject) => {
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d');
 const img = new Image();
@@ -226,14 +226,20 @@ height = Math.round(height * ratio);
 
 canvas.width = width;
 canvas.height = height;
+try {
+ctx.fillStyle = '#fff';
+ctx.fillRect(0, 0, width, height);
 ctx.drawImage(img, 0, 0, width, height);
-
 canvas.toBlob((blob) => {
-resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }));
+if (!blob) return reject(new Error('Could not compress this image.'));
+resolve(new File([blob], 'product.jpg', { type: 'image/jpeg' }));
 }, 'image/jpeg', quality);
+} catch (error) { reject(error); }
+finally { URL.revokeObjectURL(objectUrl); }
 };
-
-img.src = URL.createObjectURL(file);
+img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Could not read this image. Try JPG, PNG or WebP.')); };
+const objectUrl = URL.createObjectURL(file);
+img.src = objectUrl;
 });
 }
 
@@ -571,6 +577,10 @@ ${isEditing ? `
 <div class="edit-form-group" style="margin-bottom:10px;">
 <label>Image URL</label>
 <input type="text" id="edit-image-${s.id}" value="${escapeHtml(s.imageUrl || s.photoUrl || s.image || '')}" placeholder="https://...">
+<label for="edit-file-${s.id}" style="margin-top:10px;">Or upload an image from your device</label>
+<input type="file" id="edit-file-${s.id}" accept="image/jpeg,image/png,image/webp,image/gif" onchange="previewEditImage(this, '${s.id}')">
+<img id="edit-preview-${s.id}" class="image-preview" alt="New image preview">
+<small>New image uploads when you save. Clear the selected file to keep the image URL.</small>
 </div>
 
 <div class="edit-form-group" style="margin-bottom:0;">
@@ -579,7 +589,7 @@ ${isEditing ? `
 </div>
 
 <div class="edit-actions">
-<button class="btn btn--save" onclick="saveEdit('${s.id}')">💾 Save Changes</button>
+<button class="btn btn--save" id="edit-save-${s.id}" onclick="saveEdit('${s.id}')">💾 Save Changes</button>
 <button class="btn btn--edit" onclick="toggleEdit('${s.id}')">Cancel</button>
 <span id="edit-msg-${s.id}" style="font-size:13px;"></span>
 </div>
@@ -619,8 +629,35 @@ function formatPriceInput(input) {
 input.value = normalizePrice(input.value);
 }
 
+function previewEditImage(input, id) {
+const preview = document.getElementById(`edit-preview-${id}`);
+preview.style.display = 'none';
+preview.removeAttribute('src');
+const file = input.files[0];
+if (!file) return;
+const reader = new FileReader();
+reader.onload = () => { if (input.files[0] === file && preview.isConnected) { preview.src = reader.result; preview.style.display = 'block'; } };
+reader.readAsDataURL(file);
+}
+
+async function uploadEditImage(file) {
+if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw new Error('Choose a JPG, PNG, WebP or GIF image.');
+if (file.size > 20 * 1024 * 1024) throw new Error('Image is too large. Choose a file under 20 MB.');
+const compressed = await compressImage(file);
+const form = new FormData();
+form.append('password', adminPassword);
+form.append('image', compressed);
+const res = await fetch('/api/upload-image', { method: 'POST', body: form });
+const data = await res.json();
+if (!res.ok || !/^https:\/\//i.test(data.imageUrl || '')) throw new Error(data.error || 'Image upload failed.');
+return data.imageUrl;
+}
+
 async function saveEdit(id) {
 const msgEl = document.getElementById(`edit-msg-${id}`);
+const saveButton = document.getElementById(`edit-save-${id}`);
+if (saveButton.disabled) return;
+saveButton.disabled = true;
 
 msgEl.textContent = 'Saving...';
 msgEl.style.color = 'var(--ink-soft)';
@@ -637,10 +674,19 @@ const originalPrice = originalPriceInput.value;
 const discount = document.getElementById(`edit-discount-${id}`).value.trim();
 const discountCode = document.getElementById(`edit-code-${id}`).value.trim();
 const url = document.getElementById(`edit-url-${id}`).value.trim();
-const imageUrl = document.getElementById(`edit-image-${id}`).value.trim();
+const imageInput = document.getElementById(`edit-image-${id}`);
+const fileInput = document.getElementById(`edit-file-${id}`);
+let imageUrl = imageInput.value.trim();
 const expiresOn = document.getElementById(`edit-expires-${id}`).value.trim();
 
 try {
+if (fileInput.files[0]) {
+msgEl.textContent = 'Uploading image…';
+imageUrl = await uploadEditImage(fileInput.files[0]);
+imageInput.value = imageUrl;
+fileInput.value = '';
+msgEl.textContent = 'Saving…';
+}
 const res = await fetch('/api/edit-submission', {
 method: 'POST',
 headers: { 'Content-Type': 'application/json' },
@@ -685,6 +731,8 @@ renderList();
 } catch (err) {
 msgEl.textContent = '❌ ' + err.message;
 msgEl.style.color = 'var(--red)';
+} finally {
+saveButton.disabled = false;
 }
 }
 
