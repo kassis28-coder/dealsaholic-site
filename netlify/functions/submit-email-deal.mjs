@@ -657,7 +657,8 @@ function extractImageForProduct(rawHtml, cdnImages, asin, url) {
         if (dist < bestDist && dist < 3000) { bestDist = dist; best = img; }
       }
     }
-    if (best) return best;
+    // Proximity alone does not establish product identity.
+    // Leave image missing for canonical product enrichment.
   }
   // 3. No match â return null, never borrow from another product
   return null;
@@ -728,6 +729,8 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
       const fields = extractStructuredProductData(block);
       if (!fields.isProductBlock || !fields.amazonUrl) continue;
       const asin = fields.asin || await resolveAsin(fields.amazonUrl);
+      const directAsins = new Set(extractAmazonUrls(block).map(u => u.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase()).filter(Boolean));
+      const ambiguousProduct = directAsins.size > 1;
       const dedupKeys = getDedupKeys({ ...fields, asin });
       if (hasAnyDedupKey(dedupKeys, seenKeys)) continue;
       for (const key of dedupKeys) seenKeys.add(key);
@@ -739,6 +742,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         dealPrice:      fields.dealPrice || null,
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
+        ambiguousProduct,
         expirationDate: fields.expirationDate || null,
         imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
       });
@@ -908,6 +912,9 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
     reviewIssues.push('title/product match could not be verified');
   }
 
+  if (!imageVerified) reviewIssues.push('image/product match could not be verified');
+  if (!meta.title) reviewIssues.push('canonical product title unavailable');
+  if (draft.ambiguousProduct) reviewIssues.push('conflicting product links or ASINs');
   const autoApproved = reviewIssues.length === 0;
 
   const priceNum        = parseDollar(dealPrice);
@@ -945,7 +952,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   indexArr.unshift(id);
   for (const key of dedupKeys) existingKeys.add(key);
   ids.push(id);
-  deals.push({ id, title: record.productTitle, price: record.price, url: affiliateUrl, imageUrl: record.image, discountCode: record.discountCode });
+  if (autoApproved) deals.push({ id, title: record.productTitle, price: record.price, url: affiliateUrl, imageUrl: record.image, discountCode: record.discountCode });
 
   console.log(`[Phase 3] Saved ${id} as ${record.status}: "${record.productTitle}" ${record.price} code=${record.discountCode}`);
   return record;
@@ -1026,7 +1033,7 @@ export default async (req) => {
     const existingKeys = await loadExistingDedupKeys(store, indexArr);
     console.log(`[Phase 3] Existing deal keys: ${existingKeys.size}`);
 
-    const ids = [], deals = [], savedRecords = [];
+    const ids = [], deals = [], savedRecords = [], saveFailures = [];
     // Amazon metadata reads can take seconds each. Work in bounded groups and
     // checkpoint the index so a function timeout cannot strand saved blobs.
     for (let offset = 0; offset < validDrafts.length; offset += 8) {
@@ -1035,6 +1042,7 @@ export default async (req) => {
         try { return await saveDraft(draft, store, indexArr, ids, deals, existingKeys); }
         catch (err) {
           console.error(`[Phase 3] Failed to save ${draft.amazonUrl}:`, err.message);
+          saveFailures.push({ url: draft.amazonUrl, error: err.message });
           return null;
         }
       }));
@@ -1043,7 +1051,7 @@ export default async (req) => {
     }
     console.log(`[Phase 3] Complete: ${savedRecords.length} records saved`);
 
-    const first = savedRecords[0];
+    const first = savedRecords.find(record => record.status === 'approved');
     const telegramMessage = first
       ? `*${first.productTitle || 'Deal'}*\n${first.price || ''}${first.discountCode ? `\nCode: ${first.discountCode}` : ''}\n${first.productUrl}`
       : null;
@@ -1052,7 +1060,8 @@ export default async (req) => {
       : null;
 
     return new Response(JSON.stringify({
-      success: true, count: savedRecords.length, ids, deals, amazonUrlsFound: urlsFound,
+      success: saveFailures.length === 0 && validDrafts.length === drafts.length, count: savedRecords.length, ids, deals, amazonUrlsFound: urlsFound,
+      saveFailures, rejectedCount: drafts.length - validDrafts.length,
       telegramMessage, facebookMessage,
       title: first?.productTitle || null, price: first?.price || null,
       originalPrice: first?.originalPrice || null, url: first?.productUrl || null, imageUrl: first?.image || null,
