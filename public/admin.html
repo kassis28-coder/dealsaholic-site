@@ -571,6 +571,10 @@ ${isEditing ? `
 <div class="edit-form-group" style="margin-bottom:10px;">
 <label>Image URL</label>
 <input type="text" id="edit-image-${s.id}" value="${escapeHtml(s.imageUrl || s.photoUrl || s.image || '')}" placeholder="https://...">
+<label style="margin-top:8px;">Or upload a replacement image</label>
+<input type="file" id="edit-file-${s.id}" accept="image/jpeg,image/png,image/webp,image/gif" onchange="previewEditImage(this)">
+<img alt="Replacement image preview" style="display:none;max-width:180px;max-height:180px;object-fit:contain;margin-top:8px;">
+
 </div>
 
 <div class="edit-form-group" style="margin-bottom:0;">
@@ -619,6 +623,17 @@ function formatPriceInput(input) {
 input.value = normalizePrice(input.value);
 }
 
+function previewEditImage(input) {
+const preview = input.nextElementSibling;
+preview.removeAttribute('src');
+preview.style.display = 'none';
+const file = input.files[0];
+if (!file) return;
+const reader = new FileReader();
+reader.onload = () => { if (input.files[0] === file) { preview.src = reader.result; preview.style.display = 'block'; } };
+reader.readAsDataURL(file);
+}
+
 async function saveEdit(id) {
 const msgEl = document.getElementById(`edit-msg-${id}`);
 
@@ -637,10 +652,30 @@ const originalPrice = originalPriceInput.value;
 const discount = document.getElementById(`edit-discount-${id}`).value.trim();
 const discountCode = document.getElementById(`edit-code-${id}`).value.trim();
 const url = document.getElementById(`edit-url-${id}`).value.trim();
-const imageUrl = document.getElementById(`edit-image-${id}`).value.trim();
+const imageInput = document.getElementById(`edit-image-${id}`);
+let imageUrl = imageInput.value.trim();
+const fileInput = document.getElementById(`edit-file-${id}`);
+const file = fileInput.files[0];
 const expiresOn = document.getElementById(`edit-expires-${id}`).value.trim();
 
+const saveButton = msgEl.parentElement.querySelector('.btn--save');
+if (saveButton.disabled) return;
+saveButton.disabled = true;
 try {
+if (file) {
+if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type) || file.size > 4 * 1024 * 1024) throw new Error('Choose a JPG, PNG, WebP or GIF image up to 4 MB.');
+msgEl.textContent = 'Uploading image...';
+const form = new FormData();
+form.append('password', adminPassword);
+form.append('image', file);
+const upload = await fetch('/api/upload-image', { method: 'POST', body: form });
+const uploaded = await upload.json();
+if (!upload.ok || !uploaded.imageUrl) throw new Error(uploaded.error || 'Image upload failed');
+imageUrl = uploaded.imageUrl;
+imageInput.value = imageUrl;
+fileInput.value = '';
+}
+msgEl.textContent = 'Saving...';
 const res = await fetch('/api/edit-submission', {
 method: 'POST',
 headers: { 'Content-Type': 'application/json' },
@@ -685,6 +720,8 @@ renderList();
 } catch (err) {
 msgEl.textContent = '❌ ' + err.message;
 msgEl.style.color = 'var(--red)';
+} finally {
+saveButton.disabled = false;
 }
 }
 
