@@ -129,7 +129,7 @@ export default async (_req, _context) => {
   const localHour = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23"
   }).format(new Date());
-  if (Number(localHour) < 6) return new Response(null, { status: 204 });
+  if (Number(localHour) < 6 || Number(localHour) >= 23) return new Response(null, { status: 204 });
   const TAG   = '[post-to-facebook]';
   const store = getStore('submissions');
   const pageId = process.env.FB_PAGE_ID || process.env.FACEBOOK_PAGE_ID;
@@ -305,5 +305,5 @@ export default async (_req, _context) => {
 export const config = {
   // Keep the original Deals-aholic Page aligned with the other Page feeds.
   // Each invocation publishes at most one eligible website deal.
-  schedule: "0 0-4,10-23 * * *"
+  schedule: "0 0-3,10-23 * * *"
 };

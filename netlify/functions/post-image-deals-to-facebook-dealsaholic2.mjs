@@ -577,7 +577,7 @@ export default async function handler() {
   const localHour = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23"
   }).format(new Date());
-  if (Number(localHour) < 6) return new Response(null, { status: 204 });
+  if (Number(localHour) < 6 || Number(localHour) >= 23) return new Response(null, { status: 204 });
   const log = (...args) => console.log(TAG, ...args);
 
   if (!PAGE_ID || !PAGE_TOKEN) {
@@ -800,5 +800,5 @@ export default async function handler() {
 }
 
 export const config = {
-  schedule: "20 0-4,10-23 * * *",
+  schedule: "20 0-3,10-23 * * *",
 };
