@@ -74,7 +74,7 @@ async function postToTelegram(deal, botToken, chatId) {
     const res = await fetch(`${base}/sendPhoto`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, photo: imageUrl, caption }),
+      body: JSON.stringify({ chat_id: chatId, photo: imageUrl, caption, disable_notification: true }),
     });
     const data = await res.json();
     if (data.ok) {
@@ -88,7 +88,7 @@ async function postToTelegram(deal, botToken, chatId) {
   const res = await fetch(`${base}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: caption }),
+    body: JSON.stringify({ chat_id: chatId, text: caption, disable_notification: true }),
   });
   const data = await res.json();
   if (data.ok) {
@@ -101,6 +101,11 @@ async function postToTelegram(deal, botToken, chatId) {
 }
 
 export default async (_req, _context) => {
+  // New York posting window; guard against daylight saving and overnight sends.
+  const localHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hour: "2-digit", hourCycle: "h23"
+  }).format(new Date());
+  if (Number(localHour) < 6) return new Response(null, { status: 204 });
   const TAG = "[post-to-telegram]";
   const store = getStore("submissions");
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -257,5 +262,5 @@ export default async (_req, _context) => {
   );
 };
 
-// One deal per run, every 5 minutes — mirrors post-to-facebook.mjs
-export const config = { schedule: "*/5 * * * *" };
+// One deal per hour at :07, between Joyinlink's quarter-hour posts.
+export const config = { schedule: "7 0-4,10-23 * * *" };

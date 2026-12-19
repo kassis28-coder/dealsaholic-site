@@ -6,7 +6,7 @@ import {
 
 const TAG = "[dealsaholic2-telegram-retry]";
 
-export default async function handler() {
+async function retiredHandler() {
   const log = (...args) => console.log(TAG, ...args);
   if (process.env.TELEGRAM_FORWARDING_ENABLED_DEALSAHOLIC2 !== "true") {
     return new Response(JSON.stringify({ ok: true, reason: "disabled" }), {
@@ -36,7 +36,10 @@ export default async function handler() {
   });
 }
 
-export const config = {
-  schedule: "*/10 * * * *",
-};
 
+// Legacy forwarding retry paused to prevent Telegram posts outside the dedicated schedule. Pending records are preserved.
+export default async function handler() {
+  return new Response(JSON.stringify({ ok: true, reason: "dedicated_social_schedulers_active" }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}

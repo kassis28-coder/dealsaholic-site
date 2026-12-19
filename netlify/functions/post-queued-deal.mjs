@@ -242,7 +242,7 @@ async function postToFacebook(deal) {
   }
 }
 
-export default async (req, context) => {
+const retiredHandler = async (req, context) => {
   const queueStore = getStore("deal-queue");
   const submissionsStore = getStore("submissions");
 
@@ -332,6 +332,10 @@ export default async (req, context) => {
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };
 
-export const config = {
-  schedule: '*/5 * * * *',
-};
+
+// Legacy queue publishing paused; approved admin submissions remain available to the dedicated publishers. Queue data is preserved.
+export default async function handler() {
+  return new Response(JSON.stringify({ ok: true, reason: "dedicated_social_schedulers_active" }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
