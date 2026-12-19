@@ -1,3 +1,4 @@
+import { followDealCTA } from "./social-caption-bank.mjs";
 export const SITE_URL = "https://deals-aholic.com";
 export const TIME_ZONE = "America/New_York";
 // The two daily preparation runs each reserve a contiguous six-hour block.
@@ -138,17 +139,14 @@ export function buildCaption(slot) {
   const linkDmNextPost = ["awaiting_next_post_sync", "next_post_published_pending_sync"].includes(slot.linkdm_status);
   const linkDmEnabled = linkDmReady || linkDmNextPost;
   const lines = [
-    "🔥 Deal drop!",
-    "",
     slot.title,
+    followDealCTA(slot.title),
     slot.price ? `💰 ${slot.price}${slot.original_price ? ` (was ${slot.original_price})` : ""}` : "",
     slot.promo_code ? `🏷️ Promo code: ${slot.promo_code}` : "",
     "",
     linkDmEnabled ? "Comment LINK and I’ll send you the exact deal in your DMs 💌" : "Shop this deal at deals-aholic.com ✨",
     "",
     slot.deal_url,
-    "",
-    "Follow @deals_aholic for more daily finds, price drops, and promo codes.",
     "",
     "#ad As an Amazon Associate, Deals-Aholic may earn from qualifying purchases.",
     "#DealsAholic #AmazonFinds #DealAlert #ShoppingDeals #Sale",

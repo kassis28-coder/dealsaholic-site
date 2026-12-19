@@ -1,3 +1,4 @@
+import { followDealCTA } from "./social-caption-bank.mjs";
 import { getStore } from "@netlify/blobs";
 import { mkdir, writeFile } from "node:fs/promises";
 import sharp from "sharp";
@@ -509,6 +510,7 @@ function buildCaption(fields, pricing, benefits, postUrl) {
 
   return [
     `🔥 ${title} — ${priceLine}`,
+    followDealCTA(fields.title),
     ...(promoCode ? [`🏷️ USE PROMO CODE: ${promoCode.toUpperCase()}`] : []),
     benefitSentence,
     postUrl || fields.url,

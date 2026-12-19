@@ -1,3 +1,4 @@
+import { followDealCTA } from "./social-caption-bank.mjs";
 import { getStore } from "@netlify/blobs";
 import sharp from "sharp";
 import { createFacebookFallbackImage } from "./lib/facebook-fallback-image.mjs";
@@ -247,9 +248,8 @@ async function isAlreadyPostedOn101Savings(deal) {
 
 function buildCaption(deal) {
   const lines = [];
-  lines.push(`🔥 New Deal Alert!`);
-  lines.push(``);
   lines.push(deal.title);
+  lines.push(followDealCTA(deal.title));
   if (deal.price) {
     lines.push(``);
     lines.push(

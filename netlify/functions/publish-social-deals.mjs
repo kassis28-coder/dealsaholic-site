@@ -1,5 +1,5 @@
 import { getStore } from "@netlify/blobs";
-import { engagementPrompt } from "./social-caption-bank.mjs";
+import { engagementPrompt, followDealCTA } from "./social-caption-bank.mjs";
 
 const FACEBOOK_GRAPH_API = "https://graph.facebook.com/v22.0";
 const INSTAGRAM_GRAPH_API = "https://graph.instagram.com/v25.0";
@@ -54,13 +54,13 @@ function dealPageUrl(deal) {
 
 function caption(deal, promptIndex) {
   const lines = [
-    "🔥 Deal drop!",
     deal.title,
+    followDealCTA(deal.title),
     deal.price ? `💰 ${deal.price}${deal.originalPrice ? ` (was ${deal.originalPrice})` : ""}` : "",
     engagementPrompt(promptIndex),
     "",
     `Shop this exact deal: ${dealPageUrl(deal)}`,
-    "Link is also in our bio. Follow @deals_aholic for more daily finds, price drops, and promo codes.",
+    "Link is also in our bio.",
     "",
     "#ad As an Amazon Associate, Deals-Aholic may earn from qualifying purchases.",
     "#DealsAholic #AmazonFinds #DealAlert #Deals #ShoppingDeals #Sale",

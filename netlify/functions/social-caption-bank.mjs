@@ -26,3 +26,20 @@ export const engagementPrompts = [
 export function engagementPrompt(index = 0) {
   return engagementPrompts[Math.abs(Number(index) || 0) % engagementPrompts.length];
 }
+
+
+// Stable per-product rotation. Real urgency without claiming a false deadline,
+// stock shortage, or guaranteed discount.
+export const followDealPrompts = [
+  "Follow me for daily deals so you never miss a great find! Prices can change anytime.",
+  "Love saving money? Follow me for fresh deals and price drops before prices change.",
+  "Follow me for more deals like this — check the current price before it changes!",
+  "Don’t miss my next deal! Follow me for daily finds, coupons and price drops.",
+  "Follow me for daily savings and check this offer while the current price lasts.",
+];
+
+export function followDealCTA(seed = "") {
+  let hash = 0;
+  for (const character of String(seed)) hash = (Math.imul(hash, 31) + character.codePointAt(0)) >>> 0;
+  return followDealPrompts[hash % followDealPrompts.length];
+}

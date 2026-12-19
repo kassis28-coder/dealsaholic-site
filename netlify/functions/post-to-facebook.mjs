@@ -1,3 +1,4 @@
+import { followDealCTA } from "./social-caption-bank.mjs";
 import { getStore } from "@netlify/blobs";
 
 // Stale lock timeout: if facebookProcessing=true but started >30 min ago,
@@ -59,6 +60,7 @@ async function getJoyLinkUrl(amazonUrl, asin) {
 function buildCaption(deal) {
   const lines = [];
   lines.push(`🛍️ ${deal.title}`);
+  lines.push(followDealCTA(deal.title));
   lines.push(`💰 Deal Price: ${deal.price}`);
   if (deal.originalPrice) lines.push(`🏷️ Original Price: ${deal.originalPrice}`);
   if (deal.discount)      lines.push(`🔥 Save ${deal.discount}%`);

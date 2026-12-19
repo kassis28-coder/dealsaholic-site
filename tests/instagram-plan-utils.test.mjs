@@ -57,6 +57,7 @@ test("freezes one exact deal and uses matching data in image URL and caption", (
   assert.equal(slot.social_image_url, "https://deals-aholic.com/api/instagram-social-card?date=2026-09-29&hour=10");
   const caption = buildCaption(slot);
   assert.match(caption, /Exact Product Name/);
+  assert.match(caption.split("\n")[1], /follow me/i);
   assert.match(caption, /\$19\.99 \(was \$29\.99\)/);
   assert.match(caption, /Promo code: SAVE10/);
   assert.match(caption, /https:\/\/deals-aholic\.com\/d\/B0TEST123/);
