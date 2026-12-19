@@ -177,7 +177,7 @@ async function postToTelegram(deal, botToken, chatId, style) {
   return { ok: false, error: `(${msgData.error_code}) ${msgData.description}` };
 }
 
-export default async () => {
+const retiredHandler = async () => {
   const dealsAholicPage = {
     name: "Deals-Aholic",
     pageId: process.env.FB_PAGE_ID || process.env.FACEBOOK_PAGE_ID,
@@ -366,5 +366,10 @@ export default async () => {
   );
 };
 
-export const config = { schedule: "0 * * * *" };
 
+// Legacy multi-page and Telegram posting paused to prevent duplicate and out-of-window publishing.
+export default async function handler() {
+  return new Response(JSON.stringify({ ok: true, reason: "dedicated_social_schedulers_active" }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}

@@ -30,7 +30,8 @@ const PAGE_ID = process.env.FB_PAGE_ID_DEALSAHOLIC2;
 const PAGE_TOKEN = process.env.FB_PAGE_TOKEN_DEALSAHOLIC2;
 const POSTING_ENABLED = process.env.FB_POSTING_ENABLED_DEALSAHOLIC2 === "true";
 const DRY_RUN = process.env.FB_DRY_RUN_DEALSAHOLIC2 !== "false"; // safe default: true
-const TELEGRAM_FORWARDING_ENABLED = process.env.TELEGRAM_FORWARDING_ENABLED_DEALSAHOLIC2 === "true";
+// Telegram is now published exclusively by post-deals-to-telegram on its own schedule.
+const TELEGRAM_FORWARDING_ENABLED = false;
 
 const STORE_NAME = "facebook-image-posts-dealsaholic2";
 const FB_GRAPH_VERSION = "v19.0";
@@ -799,5 +800,5 @@ export default async function handler() {
 }
 
 export const config = {
-  schedule: "5,35 0-4,10-23 * * *",
+  schedule: "20 0-4,10-23 * * *",
 };

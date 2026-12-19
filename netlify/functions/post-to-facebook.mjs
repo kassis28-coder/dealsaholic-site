@@ -305,5 +305,5 @@ export default async (_req, _context) => {
 export const config = {
   // Keep the original Deals-aholic Page aligned with the other Page feeds.
   // Each invocation publishes at most one eligible website deal.
-  schedule: "0,30 0-4,10-23 * * *"
+  schedule: "0 0-4,10-23 * * *"
 };

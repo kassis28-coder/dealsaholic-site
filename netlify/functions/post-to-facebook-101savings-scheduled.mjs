@@ -1,6 +1,6 @@
 import { postPendingDeals } from "./post-to-facebook-101savings.mjs";
 
-// One eligible deal every half hour during New York posting hours.
+// One eligible deal every hour during New York posting hours.
 export default async function handler() {
   // Netlify cron runs in UTC. Observe New York daylight saving time.
   const localHour = new Intl.DateTimeFormat("en-US", {
@@ -19,5 +19,5 @@ export default async function handler() {
 }
 
 export const config = {
-  schedule: "10,40 0-4,10-23 * * *",
+  schedule: "40 0-4,10-23 * * *",
 };
