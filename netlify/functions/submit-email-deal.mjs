@@ -364,9 +364,9 @@ async function resolvePromoAsin(url) {
     if (redirectedAsin) return redirectedAsin;
     if (!r.ok) return null;
 
-    // Promo pages can list several products. Use the first product ASIN Amazon
-    // exposes, so this remains a promo-only fallback and never changes /dp/ URLs.
-    return findFirstAsin(await r.text());
+    // A campaign page is not a product identity. Resolve only a direct redirect;
+    // otherwise defer to title-matched product cards during enrichment.
+    return null;
   } catch {
     return null;
   }
@@ -486,9 +486,11 @@ async function fetchPromoProductImage(promoUrl, parsedTitle) {
       return null;
     }
 
-    const best = cards.reduce((current, card) =>
-      titleMatchScore(parsedTitle, card.title) > titleMatchScore(parsedTitle, current.title) ? card : current
-    );
+    const ranked = cards.map(card => ({ ...card, score: titleMatchScore(parsedTitle, card.title) }))
+      .filter(card => card.title && card.score >= 0.5)
+      .sort((a, b) => b.score - a.score);
+    const best = ranked[0];
+    if (!best || ranked.some(card => card.asin !== best.asin && card.score >= best.score - 0.1)) return null;
     best.image = best.image || await fetchPromoAsinImage(best.asin);
     if (!best.image) {
       console.log(`[Promo image] Product ${best.asin} found but none of its image variables were usable`);
@@ -845,7 +847,9 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
 
   if (isPromoUrl) {
     const promoProduct = await fetchPromoProductImage(draft.amazonUrl, title);
-    if (promoProduct) {
+    if (promoProduct && draft.asin && draft.asin.toUpperCase() !== promoProduct.asin.toUpperCase()) {
+      draft.ambiguousProduct = true;
+    } else if (promoProduct) {
       imageUrl = promoProduct.image;
       imageVerified = Boolean(promoProduct.image);
       draft.asin = draft.asin || promoProduct.asin;
