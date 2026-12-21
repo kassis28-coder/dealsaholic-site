@@ -1,4 +1,4 @@
-import { followDealCTA } from "./social-caption-bank.mjs";
+import { approvedFacebookCreative, facebookEditorialCaption } from "./facebook-editorial.mjs";
 import { getStore } from "@netlify/blobs";
 
 // Stale lock timeout: if facebookProcessing=true but started >30 min ago,
@@ -58,18 +58,7 @@ async function getJoyLinkUrl(amazonUrl, asin) {
 }
 
 function buildCaption(deal) {
-  const lines = [];
-  lines.push(`🛍️ ${deal.title}`);
-  lines.push(followDealCTA(deal.title));
-  lines.push(`💰 Deal Price: ${deal.price}`);
-  if (deal.originalPrice) lines.push(`🏷️ Original Price: ${deal.originalPrice}`);
-  if (deal.discount)      lines.push(`🔥 Save ${deal.discount}%`);
-  lines.push(`🎟️ Promo Code: ${deal.discountCode || 'None'}`);
-  lines.push(`🔗 ${deal.url}`);
-  const expiry = formatExpiry(deal.expiresOn);
-  if (expiry) lines.push(`⏰ Expires: ${expiry}`);
-  lines.push('\n#ad');
-  return lines.join('\n');
+  return facebookEditorialCaption(deal, "dealsaholic", { expiry: formatExpiry(deal.expiresOn) });
 }
 
 // ── Validation ───────────────────────────────────────────────────────────────
@@ -107,7 +96,7 @@ async function isAlreadyPostedOnFacebook(deal, pageId, token) {
 
 async function postToFacebook(deal, pageId, token) {
   const caption  = buildCaption(deal);
-  const imageUrl = deal.imageUrl;
+  const imageUrl = approvedFacebookCreative(deal)?.imageUrl || deal.imageUrl;
 
   if (imageUrl) {
     const params = new URLSearchParams({ url: imageUrl, caption, access_token: token, published: 'true' });
