@@ -1,4 +1,4 @@
-import { followDealCTA } from "./social-caption-bank.mjs";
+import { approvedFacebookCreative, facebookEditorialCaption } from "./facebook-editorial.mjs";
 import { getStore } from "@netlify/blobs";
 import sharp from "sharp";
 import { createFacebookFallbackImage } from "./lib/facebook-fallback-image.mjs";
@@ -162,14 +162,17 @@ async function postDealToFacebook(deal) {
 
   const caption = buildCaption(deal);
 
-  if (deal.image) {
+  const creative = approvedFacebookCreative(deal);
+  const chosenImage = creative?.imageUrl || deal.image;
+  if (chosenImage) {
     // Upload the actual image bytes. Passing Amazon/CDN URLs to Facebook made
     // Facebook fetch the asset itself; that intermittently produced an empty
     // image area even though Graph returned a successful photo post ID.
     let image;
     try {
-      image = await downloadDealImage(deal.image);
+      image = await downloadDealImage(chosenImage);
     } catch (error) {
+      if (creative) throw new Error(`Approved editorial photo unavailable: ${error.message}`);
       console.warn(`[101-savings] Using fallback image: ${error.message}`);
       const fallbackBytes = await createFacebookFallbackImage(deal.title, {
         brand: "101 SAVINGS",
@@ -247,25 +250,7 @@ async function isAlreadyPostedOn101Savings(deal) {
 }
 
 function buildCaption(deal) {
-  const lines = [];
-  lines.push(deal.title);
-  lines.push(followDealCTA(deal.title));
-  if (deal.price) {
-    lines.push(``);
-    lines.push(
-      deal.originalPrice && deal.discountPercent
-        ? `💰 ${deal.price} (was ${deal.originalPrice} — ${deal.discountPercent}% off!)`
-        : `💰 ${deal.price}`
-    );
-  }
-  lines.push(``);
-  lines.push(`🛒 Shop now: ${deal.url}`);
-  lines.push(``);
-  lines.push(`🔎 Find more deals at https://deals-aholic.com/`);
-  lines.push(`⚠️ Prices and promotions can change at any time.`);
-  lines.push(``);
-  lines.push(`#ad #deals #101savings #sale #shopping`);
-  return lines.join("\n");
+  return facebookEditorialCaption(deal, "savings101");
 }
 
 function siteDealKey(deal) {
