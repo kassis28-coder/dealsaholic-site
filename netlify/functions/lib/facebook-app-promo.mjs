@@ -1,5 +1,16 @@
 // Independent daily app promotion; never reads deals, submissions or other publishers' state.
 export const APP_URL = "https://deals-aholic.com/app/";
+
+// Static portrait artwork from the official app icon; no generation or catalog fetch at runtime.
+export const PROMO_IMAGE_URLS = Object.freeze([
+  `${APP_URL}promo/save-more.jpg`,
+  `${APP_URL}promo/on-the-go.jpg`,
+]);
+export function promoImage(date) {
+  const day = Math.floor(Date.parse(date + "T00:00:00Z") / 86400000);
+  return PROMO_IMAGE_URLS[day % PROMO_IMAGE_URLS.length];
+}
+
 const TIME_ZONE = "America/New_York";
 const GRAPH_API = "https://graph.facebook.com/v22.0";
 const CAPTIONS = [
@@ -50,6 +61,7 @@ export async function runPromo({ now, env, store, fetchImpl = fetch }) {
   if (!date) return { skipped: "outside_daily_slot", results: [] };
   const pages = promoPages(env);
   const message = promoCaption(date);
+  const imageUrl = promoImage(date);
   // Single scheduled slot; independent page/date reservations prevent repeat
   // runs. Reserve BEFORE sending, so an ambiguous Meta response is never retried.
   const results = await Promise.all(pages.map(async page => {
@@ -60,9 +72,9 @@ export async function runPromo({ now, env, store, fetchImpl = fetch }) {
       await store.setJSON(key, { status: "reserved", at: now.toISOString() });
       let response;
       try {
-        response = await fetchImpl(`${GRAPH_API}/${page.id}/feed`, {
+        response = await fetchImpl(`${GRAPH_API}/${page.id}/photos`, {
           method: "POST",
-          body: new URLSearchParams({ message, link: APP_URL, access_token: page.token }),
+          body: new URLSearchParams({ url: imageUrl, caption: message, published: "true", access_token: page.token }),
           signal: AbortSignal.timeout(12000),
         });
       } catch {
@@ -77,8 +89,9 @@ export async function runPromo({ now, env, store, fetchImpl = fetch }) {
         await store.setJSON(key, { status, at: now.toISOString(), ...(Number.isInteger(code) ? { code } : {}) });
         return { page: page.name, status, ...(Number.isInteger(code) ? { code } : {}) };
       }
-      await store.setJSON(key, { status: "published", at: now.toISOString(), postId: data.id });
-      return { page: page.name, status: "published", postId: data.id };
+      const postId = data.post_id || data.id;
+      await store.setJSON(key, { status: "published", at: now.toISOString(), postId });
+      return { page: page.name, status: "published", postId };
     } catch {
       // No raw API responses or tokens enter logs.
       return { page: page.name, status: "storage_or_processing_error" };

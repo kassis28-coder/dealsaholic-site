@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { APP_URL, promoCaption, promoPages, promoSlot, runPromo } from "../netlify/functions/lib/facebook-app-promo.mjs";
+import { APP_URL, PROMO_IMAGE_URLS, promoImage, promoCaption, promoPages, promoSlot, runPromo } from "../netlify/functions/lib/facebook-app-promo.mjs";
 
 const env = {
   FB_PAGE_ID: "1", FB_PAGE_TOKEN: "token1",
@@ -44,21 +44,25 @@ test("targets distinct connected pages, preserves paused page safeguards and ign
   assert.ok(!promoPages({...env, FB_DRY_RUN_DEALSAHOLIC2: "true"}).some(p => p.id === "3"));
   assert.deepEqual(promoPages({}), []);
 });
-test("posts once per connected page per day and uses exact app link", async () => {
+test("publishes one photo per connected page per day with the exact app link in the caption", async () => {
   const store = mockStore();
   const calls = [];
   const fetchImpl = async (url, opts) => {
     calls.push({ url, opts });
-    return Response.json({ id: "post-" + calls.length });
+    return Response.json({ id: "photo-" + calls.length, post_id: "post-" + calls.length });
   };
   const first = await runPromo({ now: winter, env, store, fetchImpl });
   assert.equal(first.results.length, 4);
   assert.ok(first.results.every(r => r.status === "published"));
   assert.equal(calls.length, 4);
+  assert.equal(first.results[0].postId, "post-1");
   for (const c of calls) {
     assert.equal(c.opts.method, "POST");
-    assert.equal(c.opts.body.get("link"), APP_URL);
-    assert.ok(c.opts.body.get("message").includes(APP_URL));
+    assert.match(c.url, /\/photos$/);
+    assert.equal(c.opts.body.get("url"), promoImage("2026-12-19"));
+    assert.equal(c.opts.body.get("published"), "true");
+    assert.ok(c.opts.body.get("caption").includes(APP_URL));
+    assert.equal(c.opts.body.has("link"), false);
   }
   const repeat = await runPromo({ now: winter, env, store, fetchImpl });
   assert.ok(repeat.results.every(r => r.status === "already_attempted"));
@@ -71,8 +75,8 @@ test("an uncertain response never duplicates and a rejected page does not block 
   const calls = [];
   const fetchImpl = async url => {
     calls.push(url);
-    if (url.endsWith("/1/feed")) throw Error("timeout");
-    if (url.endsWith("/2/feed")) return Response.json({ error: { code: 190 } }, { status: 400 });
+    if (url.endsWith("/1/photos")) throw Error("timeout");
+    if (url.endsWith("/2/photos")) return Response.json({ error: { code: 190 } }, { status: 400 });
     return Response.json({ id: "post" });
   };
   const result = await runPromo({ now: winter, env, store, fetchImpl });
@@ -83,4 +87,17 @@ test("an uncertain response never duplicates and a rejected page does not block 
 test("no state or network contact outside allowed schedule", async () => {
   const result = await runPromo({ now: new Date("2026-12-19T05:00:00Z"), env, store: null, fetchImpl: () => { throw Error("unexpected"); } });
   assert.equal(result.skipped, "outside_daily_slot");
+});
+
+test("two rotating static JPEGs are present; a date deterministically selects one", () => {
+  const images = Array.from({length: 2}, (_,i) => promoImage("2026-12-" + (19+i)));
+  assert.equal(new Set(images).size, 2);
+  for (const image of PROMO_IMAGE_URLS) {
+    assert.ok(image.startsWith(APP_URL + "promo/"));
+    const filename = image.split("/").at(-1);
+    const bytes = readFileSync(new URL("../public/app/promo/" + filename, import.meta.url));
+    assert.equal(bytes[0], 0xff);
+    assert.equal(bytes[1], 0xd8);
+    assert.ok(bytes.length < 250000);
+  }
 });
