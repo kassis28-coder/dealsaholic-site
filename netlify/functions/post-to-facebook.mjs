@@ -133,9 +133,19 @@ export default async (_req, _context) => {
   }).format(new Date());
   if (Number(localHour) < 6 || Number(localHour) >= 23) return new Response(null, { status: 204 });
   const TAG   = '[post-to-facebook]';
-  const store = getStore('submissions');
   const pageId = process.env.FB_PAGE_ID || process.env.FACEBOOK_PAGE_ID;
   const token  = process.env.FB_PAGE_TOKEN || process.env.FACEBOOK_PAGE_TOKEN;
+
+  // Only the original Deals-Aholic Page is moving to the independently
+  // scheduled editorial/LinkDM queue. Keep every other Page and the
+  // separate daily app promotion unchanged. Exit before touching records.
+  if (pageId === '1516983715911594') {
+    return new Response(JSON.stringify({ success: true, skipped: 'native_luxury_publishing' }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  const store = getStore('submissions');
 
   if (!pageId || !token) {
     console.error(`${TAG} ABORT: Missing FB_PAGE_ID or FB_PAGE_TOKEN env vars`);
