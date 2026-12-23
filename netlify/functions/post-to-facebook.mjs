@@ -160,14 +160,16 @@ export default async (_req, _context) => {
   let targetDeal = null;
   let targetId   = null;
 
-  // New deals are appended to the index. Search the newest records first and
-  // cap each invocation so old malformed imports cannot exhaust the function.
-  const candidateIds = index.slice(-400).reverse();
+  // Both admin-created and email-imported submissions prepend to the index.
+  // Scan the newest 400 records (same read budget as before).
+  const candidateIds = index.slice(0, 400);
   for (const id of candidateIds) {
     let deal = null;
     try { deal = await store.get(id, { type: 'json' }); } catch { continue; }
     if (!deal) continue;
     if (deal.status !== 'approved') continue;
+    const expiresAt = Date.parse(deal.expiresOn || '');
+    if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) continue;
 
     // Step 2: Skip if already posted
     if (deal.facebookPosted === true) continue;
