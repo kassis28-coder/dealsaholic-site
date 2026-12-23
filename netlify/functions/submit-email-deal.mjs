@@ -1,4 +1,6 @@
 import { getStore } from "@netlify/blobs";
+import { createHash } from 'node:crypto';
+import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';
 
 const AFFILIATE_TAG = process.env.AMAZON_PARTNER_TAG || 'daholic-20';
 
@@ -103,6 +105,12 @@ function extractAmazonUrls(text) {
 }
 
 function splitProductBlocks(text) {
+  // Prefer numbered card headers when available. Some seller emails place a
+  // trailing Name field after prices and links, which must stay in its card.
+  const numbered = [...text.matchAll(/(?:^|\n)\s*#\d+\s+\S[^\n]*/g)].map(match => match.index + match[0].indexOf('#'));
+  if (numbered.length) {
+    return numbered.map((start, i) => text.slice(start, numbered[i + 1] ?? text.length).trim()).filter(block => block.length > 10);
+  }
   const patterns = [
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
     /(?:^|\n)\s*#\s*\d+\s*(?:\n|$)/g,
@@ -140,6 +148,7 @@ function cleanProductTitle(title) {
 function extractStructuredProductData(block) {
   const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
+  if (titleLine < 0) titleLine = lines.findIndex(line => /^#\d+\s+\S/.test(line));
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
   if (!isHeaderOnly && titleLine < 0) {
@@ -149,16 +158,17 @@ function extractStructuredProductData(block) {
   if (!isHeaderOnly && titleLine >= 0) {
     const titleLines = [lines[titleLine]
       .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]\s*/i, '')
+      .replace(/^#\d+\s+/, '')
       .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
-      if (/^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
+      if (/^(?:Creator\s+Connection\s+ID|CC\s+Commission\s+Rate)\s*[:：]|^(?:tracker|footer)\b|^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
       titleLines.push(line);
     }
     title = titleLines.join(' ').trim() || null;
   }
   if (title) title = title
-    .replace(/^#?\d+[.)]\s*/, '')
+    .replace(/^#?\d+(?:[.)]\s*|\s+)/, '')
     .replace(/^\d+%\s*off\s*/i, '')
     .replace(/\s*[|:]\s*amazon\b.*/i, '')
     .trim();
@@ -188,14 +198,31 @@ function extractStructuredProductData(block) {
   const asin = amazonUrl?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]
     || block.match(/\bASIN\s*[:：]\s*([A-Z0-9]{10})\b/i)?.[1]
     || null;
-  const expirationMatch = block.match(/(?:Code\s+)?(?:End\s*(?:Date|Day|Time)|Expir(?:es?|ation)\s*(?:Date)?)\s*[:：\s]+([^\n]+)/i);
+  const expirationMatch = block.match(/(?:Code\s+)?(?:End\s*(?:Date|Day|Time)?|Expir(?:es?|ation)\s*(?:Date)?)\s*[:：\s]+([^\n]+)/i);
   let expirationDate = null;
+  let expirationDateInvalid = false;
   if (expirationMatch?.[1]) {
-    const date = new Date(expirationMatch[1].trim());
-    if (!Number.isNaN(date.getTime())) expirationDate = date.toISOString();
+    const value = expirationMatch[1].trim();
+    const legacy = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T-](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\s*(PST|PDT)?$/i);
+    let date;
+    if (legacy) {
+      const [, ys, mos, ds, hs = '0', mins = '0', secs = '0', meridiem = '', zone = ''] = legacy;
+      const year = Number(ys), month = Number(mos), day = Number(ds);
+      const hourRaw = Number(hs), minute = Number(mins), second = Number(secs);
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day && hourRaw <= 23 && minute <= 59 && second <= 59) {
+        let hour = hourRaw;
+        if (meridiem) hour = (hourRaw % 12) + (meridiem.toUpperCase() === 'PM' ? 12 : 0);
+        const offset = zone.toUpperCase() === 'PST' ? 480 : zone.toUpperCase() === 'PDT' ? 420 : 0;
+        date = new Date(Date.UTC(year, month - 1, day, hour, minute, second) + offset * 60_000);
+      }
+    } else date = new Date(value);
+    if (date && !Number.isNaN(date.getTime())) expirationDate = date.toISOString();
+    else expirationDateInvalid = true;
   }
 
-  return { title, dealPrice, originalPrice, discountCode, amazonUrl, asin, expirationDate, isProductBlock: !isHeaderOnly && titleLine >= 0 };
+  const ambiguousProductLinks = urls.filter(url => /\/(?:dp|gp\/product)\//i.test(url)).length > 1;
+  return { title, dealPrice, originalPrice, discountCode: expirationDateInvalid || ambiguousProductLinks ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
 }
 
 function parseDollar(str) {
@@ -645,21 +672,8 @@ function extractImageForProduct(rawHtml, cdnImages, asin, url) {
     const match = cdnImages.find(img => img.includes(asin));
     if (match) return match;
   }
-  // 2. Proximity: image closest to this URL in raw HTML (within 3000 chars)
-  const searchableHtml = decodeEmailImage(rawHtml);
-  const urlPos = searchableHtml.indexOf(decodeEmailImage(url));
-  if (urlPos >= 0) {
-    let best = null, bestDist = Infinity;
-    for (const img of cdnImages) {
-      const pos = searchableHtml.indexOf(decodeEmailImage(img));
-      if (pos >= 0) {
-        const dist = Math.abs(pos - urlPos);
-        if (dist < bestDist && dist < 3000) { bestDist = dist; best = img; }
-      }
-    }
-    if (best) return best;
-  }
-  // 3. No match â return null, never borrow from another product
+  // A nearby email image can belong to a different product card. Without an
+  // ASIN match, leave the image empty for canonical product-page enrichment.
   return null;
 }
 
@@ -707,7 +721,10 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
   const imageSource = [rawHtml, emailText, plainText].filter(Boolean).join('\n');
   const cdnImages = extractCdnImages(imageSource);
   const combined = rawHtml + '\n' + (plainText || '') + '\n' + (emailText || '');
-  const structuredText = plainText || emailText || htmlToTextWithLines(rawHtml);
+  // Normalize explicit bold field labels before splitting, so neighboring offers stay separate.
+  const structuredText = (plainText || emailText || htmlToTextWithLines(rawHtml))
+    .replace(/\[image:[^\]]*\]/gi, '')
+    .replace(/^([ \t]*)\*\*((?:(?:Product\s*)?(?:Name|Title)|(?:After\s+the\s+discount|Original|Regular|Deal|Final|Sale|Discount|Product)\s*Price|(?:Promo|Coupon|Discount)\s+Code|Code)\s*[:：])\*\*/gim, '$1$2');
   const blocks = splitProductBlocks(structuredText);
   const blockedAdultUrls = new Set();
   const drafts = [];
@@ -740,6 +757,9 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
         expirationDate: fields.expirationDate || null,
+        expirationDateInvalid: fields.expirationDateInvalid || false,
+        ambiguousProductLinks: fields.ambiguousProductLinks || false,
+        requireVerifiedTitle: fields.requireVerifiedTitle,
         imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
       });
     }
@@ -769,6 +789,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
       discountCode:   null,
       expirationDate: null,
       imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, url) || null,
+      requireVerifiedTitle: true,
     };
 
     console.log(`[Phase 1] Product ${i + 1}/${urlsToProcess.length}:`, JSON.stringify({
@@ -804,6 +825,8 @@ export function validateDraft(draft, i) {
   // is often different from the coupon price, and it cannot supply the code.
   if (!draft.dealPrice) issues.push('no deal price in email');
   if (!isValidPromoCode(draft.discountCode)) issues.push('no valid promo code in email');
+  if (draft.expirationDateInvalid) issues.push('invalid deal expiration date');
+  if (draft.ambiguousProductLinks) issues.push('multiple product links in one offer block');
   if (draft.expirationDate && new Date(draft.expirationDate).getTime() <= Date.now()) {
     issues.push('deal has expired');
   }
@@ -824,6 +847,15 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   if (hasAnyDedupKey(dedupKeys, existingKeys)) {
     console.log(`[Phase 3] Duplicate skipped: ${[...dedupKeys].join(', ')}`);
     return null;
+  }
+  const stableId = `sub_email_${createHash('sha256').update([...dedupKeys].sort().join('|')).digest('hex')}`;
+  const priorRecord = await store.get(stableId, { type: 'json' }).catch(() => null);
+  if (priorRecord) {
+    if (!indexArr.includes(stableId)) indexArr.unshift(stableId);
+    for (const key of dedupKeys) existingKeys.add(key);
+    ids.push(stableId);
+    deals.push({ id: stableId, title: priorRecord.productTitle, price: priorRecord.price, url: priorRecord.productUrl, imageUrl: priorRecord.image, discountCode: priorRecord.discountCode });
+    return priorRecord;
   }
   const isPromoUrl = /amazon\.com\/promocode\//i.test(draft.amazonUrl || '');
   let { productName: title, dealPrice, originalPrice, imageUrl } = draft;
@@ -919,7 +951,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
     const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString();
   })();
 
-  const id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = stableId;
   const record = {
     id,
     productTitle:   title || '',
@@ -975,6 +1007,112 @@ async function loadExistingDedupKeys(store, indexArr) {
 // MAIN HANDLER
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
+function emailJobSummary(job) {
+  const states=job.queue.items.reduce((counts,item)=>{counts[item.state]=(counts[item.state]||0)+1;return counts;},{});
+  const summary={
+    extracted:job.extracted,
+    saved:(states.approved||0)+(states['pending-review']||0),
+    approved:states.approved||0,
+    pending:states['pending-review']||0,
+    duplicates:job.queue.duplicates+(states.duplicate||0),
+    rejected:job.rejected+(states.rejected||0),
+    blocked:states.blocked||0,
+    failed:states.failed||0,
+  };
+  const balanced=summary.extracted===summary.saved+summary.duplicates+summary.rejected+summary.blocked+summary.failed;
+  return {summary,balanced,terminal:complete(job.queue)};
+}
+
+/** Initialize or advance one durable, sequential batch of at most 50 email products. */
+export async function processEmailImportBatch(request,jobId,{now=Date.now()}={}) {
+  if(!/^[a-f0-9]{64}$/.test(jobId||''))throw Error('Invalid email import job identifier');
+  const jobs=getStore({name:'email-import-jobs',consistency:'strong'});
+  const receipts=getStore({name:'email-import-receipts',consistency:'strong'});
+  const submissions=getStore('submissions');
+  let job=await jobs.get('job-'+jobId,{type:'json'});
+
+  if(!job){
+    const body=await request.json();
+    const rawHtml=body.htmlBody||body.html||'';
+    const plainText=body.textBody||body.text||'';
+    const emailText=body.emailText||body.email||'';
+    if(!rawHtml&&!plainText&&!emailText)throw Error('No email content received');
+    const {drafts,urlsFound}=await extractAllProducts(rawHtml,plainText,emailText);
+    const validDrafts=[],rejectedDrafts=[];
+    for(let i=0;i<drafts.length;i++){
+      const check=validateDraft(drafts[i],i);
+      if(check.valid)validDrafts.push(drafts[i]);
+      else rejectedDrafts.push({asin:drafts[i].asin,url:drafts[i].amazonUrl,issues:check.issues});
+    }
+    const index=await submissions.get('index',{type:'json'}).catch(()=>null);
+    const indexArr=Array.isArray(index)?index:[];
+    // Scan the submissions index once for this job. Later batches use this saved key snapshot.
+    const knownKeys=await loadExistingDedupKeys(submissions,indexArr);
+    const queue=planEmail(validDrafts,[...knownKeys],draft=>[...getDedupKeys(draft)]);
+    queue.total=validDrafts.length;
+    job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],batch:0,leaseUntil:null};
+    await jobs.setJSON('job-'+jobId,job);
+  }
+
+  if(job.state==='completed'||job.state==='needs-review'){
+    const snapshot=emailJobSummary(job);
+    return {state:job.state,continue:false,complete:snapshot.terminal,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
+  }
+  if(job.state==='running'&&Date.parse(job.leaseUntil||'')>now){
+    const snapshot=emailJobSummary(job);
+    return {state:'running',continue:false,complete:false,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
+  }
+
+  job.state='running';
+  job.leaseUntil=new Date(now+12*60*1000).toISOString();
+  await jobs.setJSON('job-'+jobId,job);
+  await receipts.setJSON('job-'+jobId,{state:'running',startedAt:job.createdAt,checkpoint:job.batch,summary:emailJobSummary(job).summary});
+
+  const batch=nextBatch(job.queue);
+  const knownKeys=new Set(job.knownKeys);
+  let indexArr=await submissions.get('index',{type:'json'}).catch(()=>[]);
+  if(!Array.isArray(indexArr))indexArr=[];
+  const ids=[],deals=[],results=[];
+  for(const {item,index} of batch){
+    const attempts=Number(item.attempts||0)+1;
+    item.attempts=attempts;
+    try{
+      if(hasAnyDedupKey(item.keys||getDedupKeys(item.draft),knownKeys)){
+        results.push({index,state:'duplicate'});
+        continue;
+      }
+      const record=await saveDraft(item.draft,submissions,indexArr,ids,deals,knownKeys);
+      if(!record)results.push({index,state:'blocked'});
+      else results.push({index,state:record.status==='approved'?'approved':'pending-review'});
+    }catch(error){
+      console.warn(`[email-import] Product ${index+1} failed on attempt ${attempts}: ${error.message}`);
+      results.push({index,state:'failed'});
+    }
+  }
+  applyResults(job.queue,results);
+  job.knownKeys=[...knownKeys];
+  job.batch++;
+  if(results.some(result=>result.state==='approved'||result.state==='pending-review')){
+    const latest=await submissions.get('index',{type:'json'}).catch(()=>[]);
+    const merged=Array.isArray(latest)?latest:[...indexArr];
+    for(const id of ids)if(!merged.includes(id))merged.unshift(id);
+    await submissions.set('index',JSON.stringify(merged));
+  }
+  const {summary,balanced,terminal}=emailJobSummary(job);
+  const done=terminal&&balanced;
+  job.state=done?(summary.failed===0&&summary.extracted>0?'completed':'needs-review'):'queued';
+  job.leaseUntil=null;
+  job.updatedAt=new Date().toISOString();
+  if(done)job.finishedAt=job.updatedAt;
+  await jobs.setJSON('job-'+jobId,job);
+  const outcomes=done?[
+    ...(job.queue.duplicateKeys||[]).map(keys=>({keys,state:'duplicate'})),
+    ...job.queue.items.map(item=>({keys:item.keys||[],state:item.state})),
+  ]:undefined;
+  await receipts.setJSON('job-'+jobId,{state:job.state,startedAt:job.createdAt,finishedAt:job.finishedAt||null,checkpoint:job.batch,summary,completionVerified:done&&balanced&&summary.failed===0,...(outcomes?{outcomes}:{})});
+  return {state:job.state,continue:!done,complete:terminal,balanced,summary,batch:job.batch};
+}
+
 export default async (req) => {
   try {
     let rawHtml = '', plainText = '', emailText = '';
@@ -1001,11 +1139,11 @@ export default async (req) => {
     console.log(`[Phase 1] Complete: ${drafts.length} drafts from ${urlsFound} URLs`);
 
     // ââ PHASE 2: Validate ââââââââââââââââââââââââââââââââââ
-    const validDrafts = [];
+    const validDrafts = [], rejectedDrafts = [];
     for (let i = 0; i < drafts.length; i++) {
       const { valid, issues } = validateDraft(drafts[i], i);
       if (valid) validDrafts.push(drafts[i]);
-      else console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; '));
+      else { rejectedDrafts.push({ asin: drafts[i].asin, url: drafts[i].amazonUrl, issues }); console.warn(`[Phase 2] Product ${i + 1} rejected:`, issues.join('; ')); }
     }
     console.log(`[Phase 2] Complete: ${validDrafts.length}/${drafts.length} valid`);
 
@@ -1013,6 +1151,7 @@ export default async (req) => {
       return new Response(JSON.stringify({
         success: false, error: 'No valid Amazon products found in email',
         amazonUrlsFound: urlsFound, draftsExtracted: drafts.length,
+        summary: { extracted: drafts.length, saved: 0, approved: 0, pending: 0, duplicates: 0, rejected: rejectedDrafts.length, blocked: 0, failed: 0 }, rejectedDrafts,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
@@ -1027,13 +1166,21 @@ export default async (req) => {
     console.log(`[Phase 3] Existing deal keys: ${existingKeys.size}`);
 
     const ids = [], deals = [], savedRecords = [];
+    const failedDrafts = [];
+    let duplicates = 0, blocked = 0;
     // Amazon metadata reads can take seconds each. Work in bounded groups and
     // checkpoint the index so a function timeout cannot strand saved blobs.
     for (let offset = 0; offset < validDrafts.length; offset += 8) {
       const group = validDrafts.slice(offset, offset + 8);
       const records = await Promise.all(group.map(async (draft) => {
-        try { return await saveDraft(draft, store, indexArr, ids, deals, existingKeys); }
+        try {
+          if (hasAnyDedupKey(getDedupKeys(draft), existingKeys)) { duplicates++; return null; }
+          const record = await saveDraft(draft, store, indexArr, ids, deals, existingKeys);
+          if (!record) blocked++;
+          return record;
+        }
         catch (err) {
+          failedDrafts.push({ asin: draft.asin, url: draft.amazonUrl, error: String(err.message || err) });
           console.error(`[Phase 3] Failed to save ${draft.amazonUrl}:`, err.message);
           return null;
         }
@@ -1053,6 +1200,8 @@ export default async (req) => {
 
     return new Response(JSON.stringify({
       success: true, count: savedRecords.length, ids, deals, amazonUrlsFound: urlsFound,
+      summary: { extracted: drafts.length, saved: savedRecords.length, approved: savedRecords.filter(r => r.status === 'approved').length, pending: savedRecords.filter(r => r.status === 'pending').length, duplicates, rejected: rejectedDrafts.length, blocked, failed: failedDrafts.length },
+      rejectedDrafts, failedDrafts,
       telegramMessage, facebookMessage,
       title: first?.productTitle || null, price: first?.price || null,
       originalPrice: first?.originalPrice || null, url: first?.productUrl || null, imageUrl: first?.image || null,
