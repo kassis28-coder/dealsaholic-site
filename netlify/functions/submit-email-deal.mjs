@@ -216,7 +216,8 @@ function extractStructuredProductData(block) {
   let expirationDate = null;
   let expirationDateInvalid = false;
   if (expirationMatch?.[1]) {
-    const value = expirationMatch[1].trim();
+    // Campaign metadata is not part of the expiration date.
+    const value = expirationMatch[1].replace(/\s+(?:CCID|CC|Campaign\s+ID|Creator\s+Campaign\s+ID|Creator\s+Connections?\s+ID)\s*[:：].*$/i, '').trim();
     const legacy = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T-](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\s*(PST|PDT)?$/i);
     let date;
     if (legacy) {
