@@ -1083,29 +1083,67 @@ function emailJobSummary(job) {
 }
 
 
-// ---- Concurrency: job lock + submissions-index merge -----------------------
-// @netlify/blobs v8 has no conditional-write/CAS API (set/setJSON are
-// unconditional; getWithMetadata only returns an etag). Strongest available
-// protection: a per-job lock record with a unique owner token, written then
-// read back after a short settle delay (last writer wins, losers see a
-// different owner and back off), a 12-minute lease for crash recovery, an
-// owner check before checkpointing, and idempotent batch application
-// (stable IDs + price-aware dedupe keys) so even a rare double-run cannot
-// create duplicate deals.
+// ---- Concurrency: CAS job lock + CAS submissions-index merge -------------
+// Round 3 (verified 2026-12-23): @netlify/blobs v10+ supports atomic
+// conditional writes — set(key, data, { onlyIfNew: true }) and
+// set(key, data, { onlyIfMatch: etag }) return { modified, etag } and do
+// not write when the condition fails (v8, previously installed, had no
+// such API; v11 requires Node >=22.12, so the site pins ^10.7.13, Node
+// >=16). Both the per-job lock and the submissions index now use these
+// compare-and-swap writes with bounded retry, so two concurrent writers
+// can no longer silently overwrite each other: the loser of a race gets
+// modified:false, re-reads, re-merges, and retries.
+// Residual risk, documented for reviewers: writers outside this file
+// (admin-create-deal, delete-submission, cleanup-*) still blind-overwrite
+// the index. They are out of email scope and were not modified. Mitigation
+// here: every batch re-merges ALL ids saved so far by its job (savedIds),
+// healing any index entry dropped by a blind writer while the job runs,
+// and deal records themselves (stable IDs) are never lost — only an index
+// entry could be dropped by a blind writer after a job completes.
 const EMAIL_JOB_LEASE_MS = 12 * 60 * 1000;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+// Read a JSON value together with its etag for a later CAS write. Falls
+// back to a plain get (etag null) on stores/mocks without getWithMetadata.
+async function getJsonWithEtag(store, key) {
+  if (typeof store.getWithMetadata === 'function') {
+    const result = await store.getWithMetadata(key, { type: 'json', consistency: 'strong' }).catch(() => null);
+    if (!result) return { value: null, etag: null };
+    const value = typeof result.data === 'string' ? JSON.parse(result.data) : result.data;
+    return { value, etag: result.etag || null };
+  }
+  const value = await store.get(key, { type: 'json', consistency: 'strong' }).catch(() => null);
+  return { value, etag: null };
+}
+
 async function acquireEmailJobLock(jobs, jobId, now, settleMs) {
   const key = 'lock-' + jobId;
-  const existing = await jobs.get(key, { type: 'json' }).catch(() => null);
-  if (existing?.owner && Date.parse(existing.leaseUntil || '') > now) return null;
   const owner = createHash('sha256')
     .update(jobId + '|' + now + '|' + Math.random() + '|' + Math.random())
     .digest('hex');
-  await jobs.setJSON(key, { owner, leaseUntil: new Date(now + EMAIL_JOB_LEASE_MS).toISOString(), acquiredAt: new Date(now).toISOString() });
-  if (settleMs > 0) await sleep(settleMs);
-  const verify = await jobs.get(key, { type: 'json' }).catch(() => null);
-  return verify?.owner === owner ? owner : null;
+  const record = { owner, leaseUntil: new Date(now + EMAIL_JOB_LEASE_MS).toISOString(), acquiredAt: new Date(now).toISOString() };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { value: existing, etag } = await getJsonWithEtag(jobs, key);
+    if (existing?.owner && Date.parse(existing.leaseUntil || '') > now) return null;
+    // Atomic claim: create-only if no lock exists, CAS-replace if the
+    // existing lock is expired. Exactly one racer can win either way.
+    const condition = existing ? (etag ? { onlyIfMatch: etag } : null) : { onlyIfNew: true };
+    if (condition) {
+      const result = await jobs.set(key, JSON.stringify(record), condition);
+      if (result?.modified) return owner;
+      if (result && result.modified === false) continue; // lost the race
+      // Legacy library returns void and ignored the condition: verify.
+      if (settleMs > 0) await sleep(settleMs);
+      const verify = await jobs.get(key, { type: 'json' }).catch(() => null);
+      return verify?.owner === owner ? owner : null;
+    }
+    // No etag available (legacy library/mock): write-then-verify fallback.
+    await jobs.setJSON(key, record);
+    if (settleMs > 0) await sleep(settleMs);
+    const verify = await jobs.get(key, { type: 'json' }).catch(() => null);
+    return verify?.owner === owner ? owner : null;
+  }
+  return null;
 }
 
 async function emailJobLockHeldBy(jobs, jobId, owner) {
@@ -1119,21 +1157,39 @@ async function releaseEmailJobLock(jobs, jobId, owner) {
   }
 }
 
-// Merge ids into the submissions index without losing concurrent writers'
-// entries: re-read, union (new ids first), write, read back and verify our
-// ids survived; retry the merge if a concurrent overwrite dropped them.
-// Legacy writers that blindly overwrite are healed on our next merge because
-// we union whatever is currently stored instead of replacing it.
-export async function mergeSubmissionsIndex(store, ids, attempts = 5) {
+// Merge ids into the submissions index with compare-and-swap: read value
+// + etag, union (new ids first), conditional write. A concurrent writer
+// (another email job, the legacy handler, or any CAS writer) causes
+// modified:false, never a lost update — we re-read their index, union
+// again, and retry. Bounded attempts with small jittered backoff.
+export async function mergeSubmissionsIndex(store, ids, attempts = 10) {
   const wanted = [...new Set((ids || []).filter(Boolean))];
   if (!wanted.length) return;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const latest = await store.get('index', { type: 'json' }).catch(() => null);
+    const { value: latest, etag } = await getJsonWithEtag(store, 'index');
     const existing = Array.isArray(latest) ? latest : [];
+    if (wanted.every(id => existing.includes(id))) return; // already merged
     const merged = [...wanted, ...existing.filter(id => !wanted.includes(id))];
-    await store.set('index', JSON.stringify(merged));
-    const verify = await store.get('index', { type: 'json' }).catch(() => null);
-    if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
+    const condition = latest === null || latest === undefined
+      ? { onlyIfNew: true }
+      : (etag ? { onlyIfMatch: etag } : null);
+    if (condition) {
+      const result = await store.set('index', JSON.stringify(merged), condition);
+      if (result?.modified) return;
+      if (result && result.modified === false) {
+        // Lost a race: loop re-reads the winner's index and unions ours in.
+      } else {
+        // Legacy library returns void: verify our ids survived.
+        const verify = await store.get('index', { type: 'json' }).catch(() => null);
+        if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
+      }
+    } else {
+      // No etag available (legacy library/mock): write + verify + retry.
+      await store.set('index', JSON.stringify(merged));
+      const verify = await store.get('index', { type: 'json' }).catch(() => null);
+      if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
+    }
+    if (attempt + 1 < attempts) await sleep(Math.min(25 * (attempt + 1), 200) + Math.random() * 25);
   }
   throw Error('Could not merge submissions index after ' + attempts + ' attempts');
 }
@@ -1193,7 +1249,7 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
       const knownKeys=await loadExistingDedupKeys(submissions,indexArr);
       const queue=planEmail(validDrafts,[...knownKeys],draft=>[...getDedupKeys(draft)]);
       queue.total=validDrafts.length;
-      job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],batch:0,leaseUntil:null};
+      job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],savedIds:[],batch:0,leaseUntil:null};
       await jobs.setJSON('job-'+jobId,job);
     }
 
@@ -1237,7 +1293,8 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
     // Index merge BEFORE the job checkpoint: if either write fails, the
     // batch is retried and stable IDs/prior-record checks make re-applying
     // it duplicate-free; saved products are never stranded off-index.
-    if(ids.length)await mergeSubmissionsIndex(submissions,ids);
+    job.savedIds=[...new Set([...(job.savedIds||[]),...ids])];
+    if(job.savedIds.length)await mergeSubmissionsIndex(submissions,job.savedIds);
 
     // If our lease expired mid-batch and another invocation took over, do
     // not overwrite its checkpoint; that invocation resumes safely.

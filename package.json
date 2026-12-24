@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Automated daily Amazon deals site for dealsaholic, powered by Netlify Functions + Netlify Blobs",
   "dependencies": {
-    "@netlify/blobs": "^8.1.0",
+    "@netlify/blobs": "^10.7.13",
     "opentype.js": "1.3.4",
     "sharp": "^0.33.5"
   },
