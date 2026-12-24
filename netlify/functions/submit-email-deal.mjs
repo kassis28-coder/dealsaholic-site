@@ -35,12 +35,18 @@ function isValidPromoCode(value) {
 // Normalize one emailed price token to "$x.xx", or null when it is missing,
 // free/zero, or malformed. Ambiguous forms ("$12.999", "$1.299,99", "$12,99")
 // return null so the offer is held/rejected instead of stored at a wrong
-// price. Unambiguous shorthand is kept: "$$12.99", "12.99$", "$12.9" and
-// "$1,299.99" all normalize cleanly.
+// price: a three-decimal price is never silently rounded (Round 7 rule —
+// $12.999 could be $12.99, $13.00, or a typo, so it goes to manual review).
+// Unambiguous shorthand is kept: "$$12.99", "12.99$", "$12.9", "$1,299.99"
+// and explicit USD forms ("USD 12.99", "US$12.99", "12.99 USD") normalize
+// cleanly. Other currencies return null and are flagged by the caller.
 export function normalizeEmailPrice(raw) {
   let value = String(raw ?? '').trim();
   if (!value || /^free$/i.test(value)) return null;
-  value = value.replace(/^\$+\s*/, '').replace(/\s*\$+$/, '').replace(/[.,;]+$/, '').trim();
+  value = value
+    .replace(/^(?:USD|US\$)\s*/i, '')
+    .replace(/\s*(?:USD)$/i, '')
+    .replace(/^\$+\s*/, '').replace(/\s*\$+$/, '').replace(/[.,;]+$/, '').trim();
   if (!value || value.startsWith('-') || value.startsWith('+')) return null;
   // Either plain digits, or strict thousands grouping; optional 1-2 decimals.
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value)) return null;
@@ -80,15 +86,24 @@ export function parseExpirationDate(rawValue, now = new Date()) {
   // Campaign metadata is not part of the expiration date.
   const value = String(rawValue ?? '')
     .replace(/\s+(?:CCID|CC|Campaign\s+ID|Creator\s+Campaign\s+ID|Creator\s+Connections?\s+ID)\s*[:：].*$/i, '')
+    // Mashed table cells run fields together: "20261221CC time：20270131"
+    // (fixture #4) — the CC/ACC campaign tail is not part of the date.
+    .replace(/(\d)(?:CC|ACC)\b.*$/i, '$1')
+    .replace(/\s+(?:CC|ACC)\b.*$/i, '')
     .trim()
     .replace(/[;]+$/, '')
     .trim();
   if (!value) return invalid;
 
   const zone = Object.keys(ZONE_OFFSET_MINUTES).join('|');
-  // Optional "[at] 11:59[:00] [PM] [(]PST[)]" / "23:59-08:00" / "23:59Z" tail.
-  const tail = String.raw`(?:[ T-]+(?:at[ T]+)?(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(AM|PM)?)?\s*(?:\(?(${zone})\)?|([+-]\d{2}:?\d{2})|(Z))?`;
+  // Optional "[,] [at] 11:59[:00] [PM] [(]PST[)]" / "23:59-08:00" / "23:59Z"
+  // tail. A comma before the time ("December 31, 2026, 11:59 PM PST",
+  // fixture #11/#13) and a stray digit after the zone ("PST2", fixture #3)
+  // are seller typos that must not void the whole date.
+  const tail = String.raw`(?:[ T,\-]+(?:at[ T]+)?(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(AM|PM)?)?\s*(?:\(?(${zone})\d?\)?|([+-]\d{2}:?\d{2})|(Z))?`;
   const patterns = [
+    // Compact year-first: 20261221 (fixture #4 "End Day：20261221").
+    { re: new RegExp(String.raw`^(\d{4})(\d{2})(\d{2})${tail}$`, 'i'), order: ['year', 'month', 'day'] },
     // ISO / year-first; legacy feeds may append separated junk after it.
     { re: new RegExp(String.raw`^(\d{4})-(\d{1,2})-(\d{1,2})${tail}(?:\s.*)?$`, 'i'), order: ['year', 'month', 'day'] },
     { re: new RegExp(String.raw`^(\d{4})[/.](\d{1,2})[/.](\d{1,2})${tail}$`, 'i'), order: ['year', 'month', 'day'] },
@@ -174,9 +189,13 @@ function htmlToTextWithLines(html) {
   return (html || '')
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+    // Keep link targets: in HTML table/card emails the product URL often
+    // exists ONLY as an href, and stripping it orphaned the card's fields
+    // from its ASIN (Round 7).
+    .replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi, ' $1 ')
     .replace(/<\/?(?:p|div|tr|li|h[1-6])\b[^>]*>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<td\b[^>]*>/gi, ' ')
+    .replace(/<t[dh]\b[^>]*>/gi, ' | ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
@@ -227,6 +246,8 @@ function extractCdnImages(html) {
 function extractAmazonUrls(text) {
   const patterns = [
     /https?:\/\/(?:www\.)?amazon\.com\/[^\s"'<>)]+/gi,
+    // Scheme-less product links ("Link: www.amazon.com/dp/…", fixture #7).
+    /\bwww\.amazon\.com\/(?:dp|gp\/product)\/[^\s"'<>)]+/gi,
     /https?:\/\/amzn\.to\/[^\s"'<>)]+/gi,
     /https?:\/\/amzn\.com\/[^\s"'<>)]+/gi,
     /https?:\/\/a\.co\/[^\s"'<>)]+/gi,
@@ -236,7 +257,7 @@ function extractAmazonUrls(text) {
   const urls = [];
   for (const pat of patterns) {
     for (const url of (text.match(pat) || [])) {
-      const clean = url.replace(/[)>\s'"]+$/, '');
+      const clean = (/^www\./i.test(url) ? 'https://' + url : url).replace(/[)>\s'"]+$/, '');
       if (!seen.has(clean)) { seen.add(clean); urls.push(clean); }
     }
   }
@@ -250,6 +271,19 @@ function splitProductBlocks(text) {
   if (numbered.length) {
     return numbered.map((start, i) => text.slice(start, numbered[i + 1] ?? text.length).trim()).filter(block => block.length > 10);
   }
+  // "1. Title" / "1) Title" / "1、Title" lists (Round 7: these were not
+  // split at all, so every product fell back to a bare URL draft and was
+  // rejected for missing price/code). Guard against numbered feature lists
+  // inside one card: accept only when at least two resulting blocks each
+  // carry their own Amazon URL, or a single block carries one.
+  const dotNumbered = [...text.matchAll(/(?:^|\n)\s*\d{1,3}\s*[.)、]\s+\S[^\n]*/g)]
+    .map(match => match.index + match[0].search(/\d/));
+  if (dotNumbered.length) {
+    const blocks = dotNumbered.map((start, i) =>
+      text.slice(start, dotNumbered[i + 1] ?? text.length).trim()).filter(block => block.length > 10);
+    const withUrl = blocks.filter(block => extractAmazonUrls(block).length > 0);
+    if (withUrl.length >= 2 || (blocks.length === 1 && withUrl.length === 1)) return blocks;
+  }
   const patterns = [
     /(?:^|\n)\s*#?\s*\d+\s*:\s*(?=\n|$)/g,
     /(?:^|\n)\s*#\s*\d+\s*(?:\n|$)/g,
@@ -257,7 +291,10 @@ function splitProductBlocks(text) {
     /(?:^|\n)\s*\d+[.)]\s*(?:\n|$)/g,
     // Most seller feeds use a field label instead of a numeric heading.
     // Splitting here keeps every following field isolated to that product.
-    /(?:^|\n)\s*(?:\d+\s*[#、.)]\s*)?(?:Product\s*)?(?:Name|Title)\s*[:：]/gi,
+    // The colon is optional ("| Product Name keratin hair mask50%offCode:…"
+    // mashed table cell, Round 7 fixture #4 — without this split its URL
+    // bled into the previous product and voided that product's code).
+    /(?:^|\n)[ \t|]*(?:\d+\s*[#、.)]\s*)?(?:Product\s*)?(?:Name|Title)(?:\s*[:：]|\s+\S)/gi,
     // Some feeds start each card with the discount and product name, e.g.
     // "65%OFF Scarlet Darkness Women Corset Midi Dress".
     /(?:^|\n)\s*(?:\d+\s*#\s*\n\s*)?\d{1,2}\s*%\s*off\s+(?!Code\b)[^\n]+/gi,
@@ -267,8 +304,37 @@ function splitProductBlocks(text) {
     for (const match of text.matchAll(pattern)) starts.add(match.index);
   }
   const positions = [...starts].sort((a, b) => a - b);
-  return positions.map((start, i) =>
-    text.slice(start, positions[i + 1] ?? text.length).trim()
+  if (positions.length) {
+    // HTML table cards put the image/link cell BEFORE the "Product Name"
+    // cell; without pulling that bare link line into the block, the link
+    // lands in the previous product (or nowhere) and the ASIN/image are
+    // wrong. Only a bare link line (no field label) is pulled back, so a
+    // trailing "Link: …" line stays with its own product.
+    const adjusted = positions.map((start) => {
+      const prevNl = text.lastIndexOf('\n', start - 2);
+      const prevLine = text.slice(prevNl + 1, start).trim();
+      if (prevLine && extractAmazonUrls(prevLine).length
+        && !/(?:Link|URL|Product|Price|Code)\s*[:：]/i.test(prevLine)
+        && prevLine.includes('|')) {
+        return prevNl + 1;
+      }
+      return start;
+    });
+    return adjusted.map((start, i) =>
+      text.slice(start, adjusted[i + 1] ?? text.length).trim()
+    ).filter(block => block.length > 10);
+  }
+  // Bare rows / one product per line: each line carrying its own Amazon
+  // URL starts a block (HTML table rows converted to "cell | cell" lines,
+  // or plain "Title url $price code CODE" lines).
+  const lineStarts = [];
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    if (extractAmazonUrls(line).length) lineStarts.push(offset);
+    offset += line.length + 1;
+  }
+  return lineStarts.map((start, i) =>
+    text.slice(start, lineStarts[i + 1] ?? text.length).trim()
   ).filter(block => block.length > 10);
 }
 
@@ -277,17 +343,23 @@ function splitProductBlocks(text) {
 // independently below.
 function cleanProductTitle(title) {
   return String(title || '')
-    .replace(/\s+\d{1,2}\s*%\s*off\b[\s\S]*$/i, '')
+    .replace(/\s*\d{1,2}\s*%\s*off[\s\S]*$/i, '')
     .replace(/\s+(?:(?:promo|discount)\s+)?code\s*[:：]\s*[A-Z0-9]{4,20}\b[\s\S]*$/i, '')
+    .replace(/\s+(?:deal|final|sale|original|regular)\s+price\s*[:：][\s\S]*$/i, '')
     .replace(/\s+\$?\d+(?:\.\d{2})?(?:\s*[-–]\s*\$?\d+(?:\.\d{2})?)?\s*\(Reg\.?\s*\$?[\d.\-]+\)[\s\S]*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function extractStructuredProductData(block, now = new Date()) {
-  const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]/.test(line));
-  if (titleLine < 0) titleLine = lines.findIndex(line => /^#\d+\s+\S/.test(line));
+  // Non-breaking spaces are common in seller HTML (Round 7 fixture #3);
+  // normalize so label matching sees ordinary spaces.
+  block = String(block || '').replace(/\u00a0/g, ' ');
+  const lines = block.split(/\r?\n/)
+    .map(line => line.trim().replace(/^\|\s*/, '').replace(/\s*\|$/, '').trim())
+    .filter(Boolean);
+  let titleLine = lines.findIndex(line => /^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)(?:\s*[:：]|\s+\S)/.test(line));
+  if (titleLine < 0) titleLine = lines.findIndex(line => /^(?:#\d+|\d{1,3}\s*[.)、])\s+\S/.test(line));
   const isHeaderOnly = /^(?:Code\s+(?:End|Start)\s+Date|(?:Great\s+)?Amazon\s+promo\s+deals|\d{1,2}[./-]\d{1,2}\s+Deals)\b/i.test(lines[0] || '');
   let title = null;
   if (!isHeaderOnly && titleLine < 0) {
@@ -296,12 +368,13 @@ function extractStructuredProductData(block, now = new Date()) {
   }
   if (!isHeaderOnly && titleLine >= 0) {
     const titleLines = [lines[titleLine]
-      .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)\s*[:：]\s*/i, '')
-      .replace(/^#\d+\s+/, '')
+      .replace(/^(?:Product\s*)?(?:[Nn]ame|[Tt]itle)(?:\s*[:：])?\s*/i, '')
+      .replace(/^(?:#\d+|\d{1,3}\s*[.)、])\s+/, '')
       .replace(/^\d{1,2}\s*%\s*off\s*/i, '')];
     for (let i = titleLine + 1; i < lines.length; i++) {
       const line = lines[i];
-      if (/^(?:Creator\s+Connection\s+ID|CC\s+Commission\s+Rate)\s*[:：]|^(?:tracker|footer)\b|^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^(?:Was|Now)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^ACC\s|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
+      if (/^(?:Creator\s+Connection|CC\b|ACC\b|Code\s+(?:Budget|work|Start|End)|Budget\b|Discount\b|OFF\b|%+\s*off\b|\d{1,2}\s*%\s*off\b|tracker\b|footer\b)/i.test(line)
+        || /^(?:Original|Regular|Reg\.?|Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*Price\s*[:：]|^Price\s+before\s+discount\s*[:：]|^(?:Discount|Promo|Coupon)\s*(?:Code|Ratio)\s*[:：]|^Code\s*[:：]|^Code\s+(?:Start|End|Expiration)\s+(?:Date|Time)\s*[:：]|^(?:Start|End)\s+(?:Date|Day|Time)\s*[:：]|^(?:Was|Now)\s*[:：]|^Link\s*[:：]|^URL\s*[:：]|^ASIN\s*[:：]|^\$?\d+(?:\.\d{2})?\s*\(Reg\.|^\d{1,2}\s*%\s*off\s*=/i.test(line) || /^https?:/i.test(line)) break;
       titleLines.push(line);
     }
     title = titleLines.join(' ').trim() || null;
@@ -315,48 +388,162 @@ function extractStructuredProductData(block, now = new Date()) {
     title = cleanProductTitle(title).slice(0, 200);
   }
 
-  // A labeled price that is present but malformed/free/zero stays null; it
-  // must not fall through to some other number in the block. Ranges price
-  // at the low end.
-  const priceToken = String.raw`(FREE|-?\$*\d[\d.,]*\d\$?|-?\$*\d\$?)`;
+  // ── Prices ────────────────────────────────────────────────────────────────
+  // A labeled price that is present but malformed/free/zero/foreign stays
+  // null; it must not fall through to some other number in the block (a
+  // commission or budget amount is not a price). Ranges price at the low
+  // end. Labels may be inline (mashed table cell) when distinctive.
+  const priceToken = String.raw`(FREE|(?:USD|US\$)?\s*-?\$*\d[\d.,]*\d(?:\s*USD|\$)?|(?:USD|US\$)?\s*-?\$*\d(?:\s*USD|\$)?)`;
   const priceRange = String.raw`${priceToken}(?:\s*(?:[-–—]|\bto\b)\s*${priceToken})?`;
-  const labeledDeal = block.match(new RegExp(String.raw`(?:^|\n)\s*(?:(?:(?:Deal|Final|Sale|Product|Discount|After\s+the\s+discount|Your)\s*)?Price(?!\s+before\b)|Now)\s*[:：]\s*${priceRange}`, 'im'));
-  const regDeal = labeledDeal ? null
+  const foreignToken = String.raw`(?:€|£|¥|₹|₽|CAD|CA\$|AUD|A\$|EUR|GBP|JPY|CHF|CNY|RMB)\s*-?\d[\d.,]*|-?\d[\d.,]*\s*(?:€|£|¥|₹|₽|EUR|GBP|CAD|AUD|JPY|CHF)`;
+  const dealLabel = String.raw`(?:(?:Deal|Final|Sale|Product|Discount|Discounted|Coupon|Promo|Your)\s+Price|Price\s+after\s+(?:the\s+)?(?:code|discount|coupon)|After\s+(?:the\s+)?(?:code|discount|coupon)|With\s+(?:code|coupon)|(?<!Original\s|Regular\s|List\s|Reg\.\s)Price(?!\s+before\b)|Now|Only|Just|Get\s+it\s+for)`;
+  const originalLabel = String.raw`(?:Original\s*Price|Price\s+before\s+discount|Reg\.?\s*Price|Regular\s*Price|List\s*Price|MSRP|Was)`;
+  // Colon is required for bare-number values; a currency-marked value may
+  // follow the label directly ("Deal Price $12.99", "Only $12.99").
+  const labeled = (label) => block.match(new RegExp(
+    String.raw`(?:^|[\n|])\s*${label}\s*[:：]\s*${priceRange}`, 'im'))
+    || block.match(new RegExp(
+      String.raw`(?:^|[\s|])${label}\s*[:：]?\s+(?=(?:USD|US\$|\$|€|£|¥))${priceRange}`, 'im'))
+    || block.match(new RegExp(
+      String.raw`(?:^|[\s|\d])${label}\s*[:：]\s*${priceRange}`, 'im'));
+  const labeledForeign = (label) => new RegExp(
+    String.raw`(?:^|[\s|])${label}\s*[:：]?\s*(?:${foreignToken})`, 'im').test(block);
+
+  let unsupportedCurrency = false;
+  let priceNeedsReview = false;
+  const dealForeign = labeledForeign(dealLabel);
+  const labeledDeal = dealForeign ? null : labeled(dealLabel);
+  const regDeal = (labeledDeal || dealForeign) ? null
     : block.match(new RegExp(String.raw`${priceRange}\s*\(Reg\.?\s*${priceRange}`, 'i'));
-  const dealPrice = labeledDeal
+  let dealPrice = labeledDeal
     ? priceRangeLow(labeledDeal[1], labeledDeal[2])
     : regDeal ? priceRangeLow(regDeal[1], regDeal[2]) : null;
+  if (dealForeign) unsupportedCurrency = true;
+  if (!dealPrice && labeledDeal && /\d[.,]\d{3,}\b|\d[.,]\d{2}[.,]\d/.test(labeledDeal[1] || '')) {
+    // e.g. USD29.995: ambiguous, held for manual review, never rounded.
+    priceNeedsReview = true;
+  }
 
-  const labeledOriginal = block.match(new RegExp(String.raw`(?:^|\n)\s*(?:Original\s*Price|Price\s+before\s+discount|Reg\.?\s*Price|Was|Regular\s*Price|List\s*Price)\s*[:：]\s*${priceRange}`, 'im'))
+  const originalForeign = labeledForeign(originalLabel);
+  const labeledOriginal = originalForeign ? null : labeled(originalLabel)
     || block.match(new RegExp(String.raw`\b(?:was|reg\.?|regular(?:ly)?|list|msrp)\s*[:：]?\s*(?=\$)${priceRange}`, 'i'));
-  const originalPrice = labeledOriginal
+  let originalPrice = labeledOriginal
     ? priceRangeLow(labeledOriginal[1], labeledOriginal[2])
     : regDeal ? priceRangeLow(regDeal[3], regDeal[4]) : null;
+  if (originalForeign) { unsupportedCurrency = true; originalPrice = null; }
 
-  const codeMatch = block.match(/(?:^|\n)\s*(?:(?:Promo|Coupon|Discount)\s+)?Code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/im)
-    || block.match(/\b\d{1,2}\s*%\s*off\s+(?:with\s+)?code\s*[:：=\-]\s*\[?([A-Z0-9]{4,20})\]?\b/i)
-    || block.match(/\b(?:with|use|apply|enter)\s+code\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\]?\b/i);
-  const invalidCodes = new Set(['RATIO', 'PRICE', 'DATE', 'END', 'START', 'DEAL', 'CODE', 'PROMO', 'AMAZON']);
-  const codeCandidate = codeMatch?.[1]?.toUpperCase() || null;
-  const noCodeRequired = /(?:^|\n)[ \t]*(?:(?:(?:Promo|Coupon|Discount)[ \t]+)?Code[ \t]*[:：][ \t]*(?:no need code|no code required|no code needed|no code|none|n\/a|not required)|no code (?:required|needed))[ \t]*(?:\r?\n|$)/i.test(block);
-  const discountCode = !noCodeRequired && codeCandidate && !invalidCodes.has(codeCandidate) ? codeCandidate : null;
+  // ── Discount code ─────────────────────────────────────────────────────────
+  const invalidCodes = new Set(['RATIO', 'PRICE', 'DATE', 'END', 'START', 'DEAL',
+    'CODE', 'PROMO', 'AMAZON', 'BUDGET', 'WORK', 'REQUIRED', 'NEEDED',
+    'CHECKOUT', 'APPLIED', 'BELOW', 'ABOVE', 'EXPIRES', 'VALID']);
+  const noCodeRequired = /(?:^|\n)[ \t|]*(?:(?:(?:Promo|Coupon|Discount)[ \t]+)?Code[ \t]*[:：][ \t]*(?:no need code|no code required|no code needed|no code|none|n\/a|not required)|no code (?:required|needed))[ \t]*(?:\r?\n|$)/i.test(block);
+  // Hyphenated/underscored codes would be silently truncated by an
+  // alphanumeric capture; flag them for review instead of guessing.
+  const codeNeedsReview = !noCodeRequired
+    && /(?:^|[\s|(])(?:(?:Promo|Coupon|Discount)\s+)?[Cc]ode\s*(?:is\s+)?[:：=\-]?\s*[\[("']?[A-Za-z0-9]{2,}[-_][A-Za-z0-9][A-Za-z0-9\-_]*/.test(block);
+  const codePatterns = [
+    // Mashed table cell: "50%offCode: LTUPWIC9Deal price:19.89" — stop the
+    // code before the next field label instead of swallowing it.
+    /code\s*[:：=]\s*([A-Z0-9]{4,20}?)(?=(?:Deal|Final|Sale|Original|Regular)\s*price\s*[:：]|End\s*(?:Day|Date)\s*[:：])/i,
+    /(?:^|[\n|])\s*(?:(?:Promo|Coupon|Discount)\s+)?[Cc]ode\s*(?:is\s+)?[:：=\-]?\s*[\[("']?([A-Z0-9]{4,20})[\])"']?\b/im,
+    /\b\d{1,2}\s*%\s*off\s*(?:with\s+)?code\s*[:：=\-]?\s*[\[("']?([A-Z0-9]{4,20})[\])"']?\b/i,
+    /\b(?:with|use|apply|enter)\s+(?:(?:promo|coupon|discount)\s+)?code\s*(?:is\s+)?[:：=\-]?\s*[\[("']?([A-Z0-9]{4,20})[\])"']?\b/i,
+    /(?:^|[\s|(])(?:(?:Promo|Coupon|Discount)\s+)?[Cc]ode\s*(?:is\s+)?[:：=\-]?\s*[\[("']?([A-Z0-9]{4,20})[\])"']?\b/im,
+    /\bcode\s*(?:is\s+)?[:：=\-]?\s*[\[("']?([A-Z0-9]{4,20})[\])"']?\b/i,
+  ];
+  let discountCode = null;
+  if (!noCodeRequired && !codeNeedsReview) {
+    for (const pattern of codePatterns) {
+      for (const match of block.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g'))) {
+        const candidate = match[1]?.toUpperCase();
+        if (candidate && !invalidCodes.has(candidate)) { discountCode = candidate; break; }
+      }
+      if (discountCode) break;
+    }
+  }
 
   const urls = extractAmazonUrls(block);
   // Prefer the direct product URL when a block includes both a /dp/ link and
   // a promo campaign link; it is the reliable source for its ASIN and image.
   const amazonUrl = urls.find(url => /\/(?:dp|gp\/product)\//i.test(url)) || urls[0] || null;
-  const asin = amazonUrl?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]
-    || block.match(/\bASIN\s*[:：]\s*([A-Z0-9]{10})\b/i)?.[1]
+  const asin = amazonUrl?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase()
+    || block.match(/\bASIN\s*[:：]\s*([A-Z0-9]{10})\b/i)?.[1]?.toUpperCase()
     || null;
-  const expirationMatch = block.match(/^[ \t]*(?:Code[ \t]+)?(?:End[ \t]*(?:Date|Day|Time)?|Expir(?:es?|ation)[ \t]*(?:Date)?)[ \t]*[:：][ \t]*([^\r\n]+)/im);
-  const { expirationDate, expirationDateInvalid } = expirationMatch?.[1]
+
+  // ── Expiration ────────────────────────────────────────────────────────────
+  const expiryLabel = String.raw`(?:(?:Code|Offer|Campaign)\s+)?(?:Ends?|Expires?|Expiration)(?:\s*(?:Date|Day|Time))?|Valid\s+(?:until|through|thru)|(?:Offer|Campaign)\s+ends?`;
+  const expirationMatch = block.match(new RegExp(
+    String.raw`(?:^|[\n|])\s*(?:${expiryLabel})(?:\s+on)?\s*[:：\-]?\s*([^\r\n|]+)`, 'im'))
+    || block.match(new RegExp(
+      String.raw`(?:^|[\s|\d])(?:${expiryLabel})(?:\s+on)?\s*[:：]\s*([^\r\n|]+)`, 'im'));
+  let { expirationDate, expirationDateInvalid } = expirationMatch?.[1]
     ? parseExpirationDate(expirationMatch[1], now)
     : { expirationDate: null, expirationDateInvalid: false };
+  // An end date before the stated start date is a seller year typo in
+  // practice ("Start 2026-12-11, End 2026-1-5" means Jan 2027): roll one
+  // year when that lands shortly after the start. Documented Round 7 rule.
+  const startMatch = block.match(/(?:^|[\n|])\s*(?:Code\s+)?Start(?:\s*(?:Date|Day|Time))?\s*[:：]\s*([^\r\n|]+)/im);
+  if (expirationDate && startMatch?.[1]) {
+    const start = parseExpirationDate(startMatch[1], now).expirationDate;
+    if (start && Date.parse(expirationDate) <= Date.parse(start)) {
+      const rolled = new Date(expirationDate);
+      rolled.setUTCFullYear(rolled.getUTCFullYear() + 1);
+      if (rolled.getTime() > Date.parse(start)
+        && rolled.getTime() - Date.parse(start) < 400 * 24 * 60 * 60 * 1000) {
+        expirationDate = rolled.toISOString();
+      }
+    }
+  }
+  // An expiry more than a year in the past in a current seller email is
+  // ambiguous (e.g. "12-31-24" may be Dec 31 at hour 24, not 2024): flag
+  // for manual review instead of treating it as a plain expired offer.
+  const reference = now instanceof Date ? now : new Date(now);
+  const expirationNeedsReview = Boolean(expirationDate)
+    && Date.parse(expirationDate) < reference.getTime() - 366 * 24 * 60 * 60 * 1000;
 
-  const ambiguousProductLinks = urls.filter(url => /\/(?:dp|gp\/product)\//i.test(url)).length > 1;
+  // Bare row / one-line product: "Title | url | $10.99 | CODE1234" or
+  // "Title url $10.99 code CODE1234" with no field labels at all.
+  let isProductBlock = !isHeaderOnly && titleLine >= 0;
+  if (!isProductBlock && amazonUrl) {
+    const cells = block.split('|').map(cell => cell.trim()).filter(Boolean);
+    if (!dealPrice && !unsupportedCurrency) {
+      const bare = block.match(/(?:^|[\s|])(\$\s*\d[\d.,]*\d|\$\s*\d)(?![\d.,])/);
+      if (bare && !/(?:commission|budget|save|off)\s*[:：]?\s*$/i.test(block.slice(0, bare.index))) {
+        dealPrice = normalizeEmailPrice(bare[1]);
+      }
+    }
+    if (!discountCode && !noCodeRequired && !codeNeedsReview && cells.length >= 3) {
+      const codeCell = cells.find(cell => /^[A-Z0-9]{4,20}$/i.test(cell)
+        && /[A-Za-z]/.test(cell) && /\d/.test(cell) && !invalidCodes.has(cell.toUpperCase()));
+      if (codeCell) discountCode = codeCell.toUpperCase();
+    }
+    if (!title) {
+      const beforeUrl = block.split(/https?:\/\/|www\.amazon\.com/i)[0]
+        .replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+      const titleCell = cells.find(cell => !/amazon\.com/i.test(cell)
+        && !/^\$?[\d.,]+$/.test(cell) && cell.toUpperCase() !== discountCode
+        && !/^(?:buy|link|shop|view)$/i.test(cell));
+      title = cleanProductTitle(titleCell && cells.length >= 3 ? titleCell : beforeUrl).slice(0, 200) || null;
+    }
+    isProductBlock = Boolean(title && (dealPrice || discountCode));
+  }
+
+  // Competing product links = distinct ASINs; the same product linked
+  // twice in its own card (image + title) is normal.
+  const linkedAsins = new Set(urls
+    .map(url => url.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase())
+    .filter(Boolean));
+  const ambiguousProductLinks = linkedAsins.size > 1;
   // An unreadable expiry or competing product links must not produce a
   // publishable coded offer; the draft is retained flagged for review.
-  return { title, dealPrice, originalPrice, noCodeRequired, discountCode: (ambiguousProductLinks || expirationDateInvalid) ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
+  return {
+    title, dealPrice, originalPrice, noCodeRequired,
+    discountCode: (ambiguousProductLinks || expirationDateInvalid) ? null : discountCode,
+    amazonUrl, asin, expirationDate, expirationDateInvalid,
+    expirationNeedsReview, ambiguousProductLinks,
+    unsupportedCurrency, priceNeedsReview, codeNeedsReview,
+    requireVerifiedTitle: true, isProductBlock,
+  };
 }
 
 function parseDollar(str) {
@@ -971,9 +1158,24 @@ export async function extractAllProducts(rawHtml, plainText, emailText, { now = 
   const combined = rawHtml + '\n' + (plainText || '') + '\n' + (emailText || '');
   // Normalize explicit bold field labels before splitting, so neighboring offers stay separate.
   const structuredText = (plainText || emailText || htmlToTextWithLines(rawHtml))
+    .replace(/\u00a0/g, ' ')
     .replace(/\[image:[^\]]*\]/gi, '')
     .replace(/^([ \t]*)\*\*((?:(?:Product\s*)?(?:Name|Title)|(?:After\s+the\s+discount|Original|Regular|Deal|Final|Sale|Discount|Product)\s*Price|(?:Promo|Coupon|Discount)\s+Code|Code)\s*[:：])\*\*/gim, '$1$2');
   const blocks = splitProductBlocks(structuredText);
+  // A single end date in the email header (before the first product) is a
+  // campaign-wide expiry: products without their own date inherit it, a
+  // product's own date always wins. Forwarded-message wrapper headers carry
+  // no expiry label, so they never contribute one.
+  let headerExpiration = null;
+  if (blocks.length) {
+    const firstBlockAt = structuredText.indexOf(blocks[0].slice(0, 40));
+    const header = firstBlockAt > 0 ? structuredText.slice(0, firstBlockAt) : '';
+    const headerMatch = header.match(/(?:^|\n)\s*(?:(?:Code|Offer|Campaign)\s+)?(?:End|Expires?|Expiration)(?:\s*(?:Date|Day|Time))?\s*[:：]\s*([^\r\n]+)/im);
+    if (headerMatch?.[1]) {
+      const parsed = parseExpirationDate(headerMatch[1], now);
+      if (!parsed.expirationDateInvalid) headerExpiration = parsed.expirationDate;
+    }
+  }
   const blockedAdultUrls = new Set();
   const drafts = [];
   const seenKeys = new Set();
@@ -1005,9 +1207,14 @@ export async function extractAllProducts(rawHtml, plainText, emailText, { now = 
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
         noCodeRequired: fields.noCodeRequired === true,
-        expirationDate: fields.expirationDate || null,
+        expirationDate: fields.expirationDate
+          || (!fields.expirationDateInvalid ? headerExpiration : null),
         expirationDateInvalid: fields.expirationDateInvalid || false,
+        expirationNeedsReview: fields.expirationNeedsReview || false,
         ambiguousProductLinks: fields.ambiguousProductLinks || false,
+        unsupportedCurrency: fields.unsupportedCurrency || false,
+        priceNeedsReview: fields.priceNeedsReview || false,
+        codeNeedsReview: fields.codeNeedsReview || false,
         requireVerifiedTitle: fields.requireVerifiedTitle,
         imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl, cardImages) || null,
       });
@@ -1074,6 +1281,17 @@ export function validateDraft(draft, i, now = Date.now()) {
   // is often different from the coupon price, and it cannot supply the code.
   if (!parseDollar(draft.dealPrice)) issues.push('no deal price in email');
   if (!draft.noCodeRequired && !isValidPromoCode(draft.discountCode)) issues.push('no valid promo code in email');
+  // Round 7 review flags: ambiguous data is held with a specific reason,
+  // never auto-approved and never silently corrected.
+  if (draft.unsupportedCurrency) issues.push('unsupported currency in email price');
+  if (draft.priceNeedsReview) issues.push('malformed deal price needs manual review');
+  if (draft.codeNeedsReview) issues.push('promo code needs manual review');
+  if (draft.expirationNeedsReview) issues.push('expiration date needs manual review');
+  const dealNum = parseDollar(draft.dealPrice);
+  const originalNum = parseDollar(draft.originalPrice);
+  if (dealNum && originalNum && dealNum >= originalNum) {
+    issues.push('deal price is not below original price');
+  }
   // Unreadable expiration dates are flagged for review, never publishable.
   if (draft.expirationDateInvalid) issues.push('invalid deal expiration date');
   if (draft.ambiguousProductLinks) issues.push('multiple product links in one offer block');
@@ -1177,6 +1395,15 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
 
   const reviewIssues = [];
   if (draft.expirationDateInvalid) reviewIssues.push('invalid deal expiration date');
+  if (draft.unsupportedCurrency) reviewIssues.push('unsupported currency in email price');
+  if (draft.priceNeedsReview) reviewIssues.push('malformed deal price needs manual review');
+  if (draft.codeNeedsReview) reviewIssues.push('promo code needs manual review');
+  if (draft.expirationNeedsReview) reviewIssues.push('expiration date needs manual review');
+  const draftDealNum = parseDollar(draft.dealPrice);
+  const draftOriginalNum = parseDollar(draft.originalPrice);
+  if (draftDealNum && draftOriginalNum && draftDealNum >= draftOriginalNum) {
+    reviewIssues.push('deal price is not below original price');
+  }
   if (!title) reviewIssues.push('missing title');
   if (!imageUrl) reviewIssues.push('missing image');
   else if (!imageVerified || !meta.image) reviewIssues.push('canonical product image not verified');
