@@ -212,12 +212,14 @@ function extractStructuredProductData(block) {
   const asin = amazonUrl?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]
     || block.match(/\bASIN\s*[:：]\s*([A-Z0-9]{10})\b/i)?.[1]
     || null;
-  const expirationMatch = block.match(/(?:Code\s+)?(?:End\s*(?:Date|Day|Time)?|Expir(?:es?|ation)\s*(?:Date)?)\s*[:：\s]+([^\n]+)/i);
+  const expirationMatch = block.match(/^[ \t]*(?:Code[ \t]+)?(?:End[ \t]*(?:Date|Day|Time)?|Expir(?:es?|ation)[ \t]*(?:Date)?)[ \t]*[:：][ \t]*([^\r\n]+)/im);
   let expirationDate = null;
   let expirationDateInvalid = false;
   if (expirationMatch?.[1]) {
     // Campaign metadata is not part of the expiration date.
-    const value = expirationMatch[1].replace(/\s+(?:CCID|CC|Campaign\s+ID|Creator\s+Campaign\s+ID|Creator\s+Connections?\s+ID)\s*[:：].*$/i, '').trim();
+    const rawDate = expirationMatch[1].trim();
+    const datePrefix = rawDate.match(/^\d{4}-\d{1,2}-\d{1,2}(?:[ T-]\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*(?:AM|PM)\b)?)?(?:[ \t]*(?:PST|PDT|EST|EDT|CST|CDT|MST|MDT|UTC|GMT)\b)?/i);
+    const value = datePrefix?.[0] || rawDate.replace(/\s+(?:CCID|CC|Campaign\s+ID|Creator\s+Campaign\s+ID|Creator\s+Connections?\s+ID)\s*[:：].*$/i, '').trim();
     const legacy = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T-](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\s*(PST|PDT)?$/i);
     let date;
     if (legacy) {
@@ -237,7 +239,7 @@ function extractStructuredProductData(block) {
   }
 
   const ambiguousProductLinks = urls.filter(url => /\/(?:dp|gp\/product)\//i.test(url)).length > 1;
-  return { title, dealPrice, originalPrice, discountCode: expirationDateInvalid || ambiguousProductLinks ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
+  return { title, dealPrice, originalPrice, discountCode: ambiguousProductLinks ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
 }
 
 function parseDollar(str) {
@@ -899,7 +901,7 @@ export function validateDraft(draft, i) {
   // is often different from the coupon price, and it cannot supply the code.
   if (!draft.dealPrice) issues.push('no deal price in email');
   if (!isValidPromoCode(draft.discountCode)) issues.push('no valid promo code in email');
-  if (draft.expirationDateInvalid) issues.push('invalid deal expiration date');
+  // Unreadable expiration dates are retained for manual review, not auto-approved.
   if (draft.ambiguousProductLinks) issues.push('multiple product links in one offer block');
   if (draft.expirationDate && new Date(draft.expirationDate).getTime() <= Date.now()) {
     issues.push('deal has expired');
@@ -996,6 +998,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   imageUrl = toAmazonLargeImageUrl(imageUrl);
 
   const reviewIssues = [];
+  if (draft.expirationDateInvalid) reviewIssues.push('invalid deal expiration date');
   if (!title) reviewIssues.push('missing title');
   if (!imageUrl) reviewIssues.push('missing image');
   // A direct Amazon product URL/ASIN ties the extracted email image to the
@@ -1021,7 +1024,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const discountPercent = (priceNum && origNum && origNum > priceNum)
     ? Math.round((1 - priceNum / origNum) * 100) : null;
 
-  const expiresOn = draft.expirationDate || (() => {
+  const expiresOn = draft.expirationDateInvalid ? null : draft.expirationDate || (() => {
     const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString();
   })();
 
@@ -1223,7 +1226,7 @@ function receiptFromJob(job, stateOverride) {
     checkpoint: job.batch,
     summary,
     completionVerified: done && balanced && summary.failed === 0 && job.state === 'completed',
-    ...(outcomes ? { outcomes } : {}),
+    ...(outcomes ? { outcomes, rejectedDrafts: job.rejectedDrafts || [] } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
