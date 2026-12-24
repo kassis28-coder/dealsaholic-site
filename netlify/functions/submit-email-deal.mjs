@@ -1,3 +1,4 @@
+import { timingSafeEqual as testTimingSafeEqual } from 'node:crypto';
 import { getStore } from "@netlify/blobs";
 import { createHash } from 'node:crypto';
 import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';
@@ -1342,6 +1343,14 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
 }
 
 export default async (req) => {
+  // Isolated test site only: protect legacy direct and no-job background entry points.
+  const testSecret = process.env.EMAIL_IMPORT_TOKEN || '';
+  const testActual = Buffer.from(req.headers.get('authorization') || '');
+  const testExpected = Buffer.from('Bearer ' + testSecret);
+  if (testSecret.length < 32 || testActual.length !== testExpected.length || !testTimingSafeEqual(testActual, testExpected)) {
+    return new Response(JSON.stringify({error:'Unauthorized'}), {status:401,headers:{'Content-Type':'application/json'}});
+  }
+
   try {
     let rawHtml = '', plainText = '', emailText = '';
     const ct = req.headers.get('content-type') || '';
