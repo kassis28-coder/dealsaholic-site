@@ -31,8 +31,18 @@ export default async function handler(request, context, {fetcher=fetch}={}) {
       if(!response.ok)throw Error('Could not schedule the next email batch');
     }
   } catch (error) {
+    // Preserve the prior receipt (checkpoint, summary, outcomes): a failed
+    // batch/continuation must never downgrade a verified receipt or strand
+    // the job. The job itself stays resumable — the Apps Script worker
+    // re-posts on its next run when the receipt is not complete, and the
+    // next batch invocation repairs the receipt from the durable job.
     const prior=await store.get(key,{type:'json'}).catch(()=>null);
-    await store.setJSON(key,{state:'retrying',startedAt:prior?.startedAt||new Date().toISOString(),checkpoint:prior?.checkpoint||0,summary:prior?.summary||null});
+    if(prior?.state!=='completed'&&prior?.completionVerified!==true){
+      await store.setJSON(key,{...(prior||{}),state:'retrying',
+        startedAt:prior?.startedAt||new Date().toISOString(),
+        checkpoint:prior?.checkpoint||0,summary:prior?.summary||null,
+        lastError:String(error?.message||error),updatedAt:new Date().toISOString()});
+    }
     throw error;
   }
 }

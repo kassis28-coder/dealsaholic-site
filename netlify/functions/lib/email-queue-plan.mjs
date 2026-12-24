@@ -5,7 +5,7 @@ export function offerKey(d) {
   const asin=String(d.asin||'').trim().toUpperCase();
   const price=Number(String(d.dealPrice||'').replace(/[$,]/g,''));
   if (!/^[A-Z0-9]{10}$/.test(asin)||!/^[A-Z0-9]{4,20}$/.test(code)||!Number.isFinite(price)||price<=0) return null;
-  return [asin,code,price.toFixed(2)].join('|');
+  return 'asin:'+asin+'|code:'+code+'|price:'+price.toFixed(2);
 }
 export function planEmail(drafts,confirmedKeys=[],keyForDraft=offerKey) {
   const seen=new Set(confirmedKeys);

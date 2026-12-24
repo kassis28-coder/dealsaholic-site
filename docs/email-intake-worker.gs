@@ -14,6 +14,9 @@ var EMAIL_IMPORT_LABEL_DONE_ = 'Deals-Aholic/Processed';
 var EMAIL_IMPORT_LABEL_REVIEW_ = 'Deals-Aholic/Review';
 var EMAIL_IMPORT_FP_PREFIX_ = 'EMAIL_OFFER_';
 var EMAIL_IMPORT_FP_LIMIT_ = 4500;
+var EMAIL_IMPORT_PAGE_SIZE_ = 50;
+var EMAIL_IMPORT_MAX_PAGES_ = 10; // up to 500 threads scanned per run; remainder stays unread for later runs
+var EMAIL_IMPORT_REVIEWED_ = 'EMAIL_IMPORT_REVIEWED_IDS';
 
 function processUnreadDealEmails() {
   if (PropertiesService.getScriptProperties().getProperty('EMAIL_PROCESSOR_ENABLED') !== 'true') return;
@@ -56,31 +59,52 @@ function emailDiscoverEmails_(queued) {
   var props = PropertiesService.getScriptProperties();
   var existing = {};
   queued.forEach(function(q){ existing[q.id]=true; });
+  var active = emailReadJson_(props.getProperty(EMAIL_IMPORT_ACTIVE_));
+  if (active && active.id) existing[active.id]=true;
+  var reviewed = emailReadJson_(props.getProperty(EMAIL_IMPORT_REVIEWED_)) || [];
+  var reviewedSet = {}; reviewed.forEach(function(id){ reviewedSet[id]=true; });
   var doneLabel = emailLabel_(EMAIL_IMPORT_LABEL_DONE_);
   var queueLabel = emailLabel_(EMAIL_IMPORT_LABEL_QUEUED_);
-  var threads = GmailApp.search('in:anywhere -in:spam -in:trash -label:"' + EMAIL_IMPORT_LABEL_DONE_ + '" -label:"' + EMAIL_IMPORT_LABEL_REVIEW_ + '" newer_than:45d',0,50);
-  threads.forEach(function(thread){
-    if (!thread.isUnread()) return;
-    var messages = thread.getMessages();
-    messages.forEach(function(message){
-      if(queued.length>=EMAIL_IMPORT_QUEUE_MAX_)return;
-      var id = message.getId();
-      if (!message.isUnread() || existing[id]) return;
-      var sender = emailAddress_(message.getFrom());
-      var content = {htmlBody:message.getBody()||'',textBody:message.getPlainBody()||'',subject:message.getSubject()||''};
-      if (!/(amazon|deal|coupon|promo|discount|sale)/i.test(content.subject+' '+content.textBody)) {
-        // Not a deal email: label for review and leave UNREAD (never silently consumed).
-        thread.addLabel(emailLabel_(EMAIL_IMPORT_LABEL_REVIEW_)); return;
-      }
-      var filtered = emailFilterKnownOffers_(content.textBody,content.htmlBody,props);
-      if (!filtered.hasUnique) {
-        message.markRead(); thread.addLabel(doneLabel); return;
-      }
-      var item = {id:id,threadId:thread.getId(),subject:content.subject,sender:sender,receivedAt:message.getDate().getTime(),state:'queued'};
-      queued.push(item); existing[id]=true; thread.addLabel(queueLabel);
-      if(queued.length>=EMAIL_IMPORT_QUEUE_MAX_)return;
+  var reviewLabel = emailLabel_(EMAIL_IMPORT_LABEL_REVIEW_);
+  // Explicitly target UNREAD messages anywhere except spam/trash. No label
+  // exclusions: a new unread message inside a previously processed/reviewed
+  // thread must still be discovered; eligibility is decided per message.
+  var query = 'is:unread in:anywhere -in:spam -in:trash newer_than:45d';
+  for (var page = 0; page < EMAIL_IMPORT_MAX_PAGES_; page++) {
+    if (queued.length >= EMAIL_IMPORT_QUEUE_MAX_) break;
+    var threads = GmailApp.search(query, page * EMAIL_IMPORT_PAGE_SIZE_, EMAIL_IMPORT_PAGE_SIZE_);
+    if (!threads.length) break;
+    threads.forEach(function(thread){
+      thread.getMessages().forEach(function(message){
+        if (queued.length >= EMAIL_IMPORT_QUEUE_MAX_) return;
+        var id = message.getId();
+        if (!message.isUnread() || existing[id] || reviewedSet[id]) return;
+        var sender = emailAddress_(message.getFrom());
+        var content = {htmlBody:message.getBody()||'',textBody:message.getPlainBody()||'',subject:message.getSubject()||''};
+        if (!/(amazon|deal|coupon|promo|discount|sale)/i.test(content.subject+' '+content.textBody)) {
+          // Not a deal email: label for review, leave UNREAD, and remember the
+          // message id so it is not rescanned every run. A later deal message
+          // in the same thread has a different id and is still discovered.
+          thread.addLabel(reviewLabel);
+          reviewed.push(id); reviewedSet[id]=true;
+          return;
+        }
+        var filtered = emailFilterKnownOffers_(content.textBody,content.htmlBody,props);
+        if (!filtered.hasUnique) {
+          message.markRead();
+          if (!thread.getMessages().some(function(m){return m.isUnread();})) thread.addLabel(doneLabel);
+          return;
+        }
+        queued.push({id:id,threadId:thread.getId(),subject:content.subject,sender:sender,receivedAt:message.getDate().getTime(),state:'queued'});
+        existing[id]=true; thread.addLabel(queueLabel);
+      });
     });
-  });
+    // Persist after every page so a timeout cannot lose discovered mail.
+    props.setProperty(EMAIL_IMPORT_QUEUE_,JSON.stringify(queued));
+    if (threads.length < EMAIL_IMPORT_PAGE_SIZE_) break;
+  }
+  if (reviewed.length > 500) reviewed = reviewed.slice(reviewed.length - 500);
+  props.setProperty(EMAIL_IMPORT_REVIEWED_,JSON.stringify(reviewed));
   props.setProperty(EMAIL_IMPORT_QUEUE_,JSON.stringify(queued));
 }
 
@@ -99,13 +123,27 @@ function emailFilterKnownOffers_(text,html,props) {
   return {hasUnique:out.length>0,text:out,changed:changed};
 }
 
+function emailPriceFromText_(text) {
+  var source = String(text || '');
+  var m = source.match(/(?:deal|final|sale|discount|after the discount)\s*price\s*[:：]?\s*\$?([\d,]+(?:\.\d{1,2})?)/i)
+    || source.match(/\$?([\d,]+(?:\.\d{1,2})?)\s*\(\s*reg\.?/i)
+    || source.match(/(?:^|\n)\s*price\s*[:：]\s*\$?([\d,]+(?:\.\d{1,2})?)/i);
+  if (!m) return '';
+  var n = Number(String(m[1]).replace(/,/g, ''));
+  return isFinite(n) && n > 0 ? n.toFixed(2) : '';
+}
+
 function emailFingerprintFromText_(text) {
   var url=String(text).match(/https?:\/\/[^\s<>"']+/i);
   var code=String(text).match(/(?:promo|coupon|discount)?\s*code\s*[:：]?\s*([A-Z0-9][A-Z0-9-]{3,19})/i);
   if(!url||!code)return '';
   var asin=url[0].match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
   if(!asin)return '';
-  return 'asin:'+asin[1].toUpperCase()+'|code:'+code[1].toUpperCase();
+  // Price is part of offer identity: same ASIN+code at a different price is
+  // a legitimate updated offer, not a duplicate. Format matches the server
+  // dedupe keys (getDedupKeys / offerKey) exactly.
+  var price=emailPriceFromText_(text);
+  return 'asin:'+asin[1].toUpperCase()+'|code:'+code[1].toUpperCase()+(price?'|price:'+price:'');
 }
 
 function emailChooseNext_(queue) {
@@ -204,32 +242,56 @@ function setupTrigger(){
 
 // ---- Missed-deal recovery (safe backfill) -----------------------------------
 // recoverMissedDealsDryRun(days): READ-ONLY report of eligible deal emails from
-// the last `days` days (anywhere except spam/trash, read or unread) that are not
-// labelled Processed. Makes zero Netlify requests and changes nothing.
+// the last `days` days (anywhere except spam/trash, read or unread, INCLUDING
+// previously processed/labeled mail the old processor may have marked done
+// prematurely). Makes zero Netlify requests and changes nothing.
 // recoverMissedDealsQueue(days): queues those emails for the normal verified
 // pipeline ONLY if script property EMAIL_BACKFILL_CONFIRM === 'RECOVER' (set it
 // manually, run once, then delete it). It never marks mail read and never
 // deletes labels; dedupe (fingerprints + server stable IDs) prevents duplicates.
 function emailBackfillCandidates_(days) {
   var windowDays = Math.min(Math.max(Number(days) || 45, 1), 180);
-  var threads = GmailApp.search('in:anywhere -in:spam -in:trash -label:"' + EMAIL_IMPORT_LABEL_DONE_ + '" newer_than:' + windowDays + 'd', 0, 100);
-  var out = [];
-  threads.forEach(function(thread){
-    thread.getMessages().forEach(function(message){
-      var subject = message.getSubject() || '';
-      var text = message.getPlainBody() || '';
-      if (!/(amazon|deal|coupon|promo|discount|sale)/i.test(subject + ' ' + text)) return;
-      var filtered = emailFilterKnownOffers_(text, message.getBody() || '', PropertiesService.getScriptProperties());
-      out.push({id:message.getId(), threadId:thread.getId(), subject:subject,
-        sender:emailAddress_(message.getFrom()), receivedAt:message.getDate().getTime(),
-        unread:message.isUnread(), allOffersAlreadyKnown:!filtered.hasUnique});
+  // Include previously processed/labeled and read mail: the old processor
+  // prematurely marked incomplete emails processed, so excluding them would
+  // miss exactly the deals backfill exists to recover. Safety comes from the
+  // dry-run + confirmation gate and from dedupe (intake fingerprints here,
+  // server stable IDs/price-aware keys at save time), not from label filters.
+  var query = 'in:anywhere -in:spam -in:trash newer_than:' + windowDays + 'd';
+  var props = PropertiesService.getScriptProperties();
+  var out = [], seen = {}, scannedThreads = 0, truncated = false;
+  for (var page = 0; page < EMAIL_IMPORT_MAX_PAGES_; page++) {
+    var threads = GmailApp.search(query, page * 100, 100);
+    if (!threads.length) break;
+    scannedThreads += threads.length;
+    threads.forEach(function(thread){
+      var labelNames = (thread.getLabels ? thread.getLabels() : []).map(function(l){ return l.getName(); });
+      var previouslyProcessed = labelNames.indexOf(EMAIL_IMPORT_LABEL_DONE_) >= 0 || labelNames.indexOf('deal-processed') >= 0;
+      thread.getMessages().forEach(function(message){
+        var id = message.getId();
+        if (seen[id]) return; seen[id]=true;
+        var subject = message.getSubject() || '';
+        var text = message.getPlainBody() || '';
+        if (!/(amazon|deal|coupon|promo|discount|sale)/i.test(subject + ' ' + text)) return;
+        var filtered = emailFilterKnownOffers_(text, message.getBody() || '', props);
+        out.push({id:id, threadId:thread.getId(), subject:subject,
+          sender:emailAddress_(message.getFrom()), receivedAt:message.getDate().getTime(),
+          unread:message.isUnread(), previouslyProcessed:previouslyProcessed,
+          labels:labelNames, allOffersAlreadyKnown:!filtered.hasUnique});
+      });
     });
-  });
+    if (threads.length < 100) break;
+    if (page === EMAIL_IMPORT_MAX_PAGES_ - 1) truncated = true;
+  }
+  out.scannedThreads = scannedThreads;
+  out.truncated = truncated;
   return out;
 }
+
 function recoverMissedDealsDryRun(days) {
   var candidates = emailBackfillCandidates_(days);
   var report = {mode:'dry-run', candidates:candidates.length,
+    scannedThreads:candidates.scannedThreads||0, scanTruncated:!!candidates.truncated,
+    previouslyProcessed:candidates.filter(function(c){return c.previouslyProcessed;}).length,
     recoverable:candidates.filter(function(c){return !c.allOffersAlreadyKnown;}).length,
     alreadyKnown:candidates.filter(function(c){return c.allOffersAlreadyKnown;}).length,
     items:candidates};
@@ -246,9 +308,12 @@ function recoverMissedDealsQueue(days) {
   }
   var queued = emailReadJson_(props.getProperty(EMAIL_IMPORT_QUEUE_)) || [];
   var existing = {}; queued.forEach(function(q){ existing[q.id]=true; });
-  var added = 0;
+  var activeJob = emailReadJson_(props.getProperty(EMAIL_IMPORT_ACTIVE_));
+  if (activeJob && activeJob.id) existing[activeJob.id]=true;
+  var added = 0, skippedQueueFull = 0;
   emailBackfillCandidates_(days).forEach(function(c){
-    if (c.allOffersAlreadyKnown || existing[c.id] || queued.length >= EMAIL_IMPORT_QUEUE_MAX_) return;
+    if (c.allOffersAlreadyKnown || existing[c.id]) return;
+    if (queued.length >= EMAIL_IMPORT_QUEUE_MAX_) { skippedQueueFull++; return; }
     queued.push({id:c.id, threadId:c.threadId, subject:c.subject, sender:c.sender, receivedAt:c.receivedAt, state:'queued'});
     existing[c.id]=true; added++;
     var thread = GmailApp.getThreadById(c.threadId);
@@ -256,5 +321,5 @@ function recoverMissedDealsQueue(days) {
   });
   props.setProperty(EMAIL_IMPORT_QUEUE_, JSON.stringify(queued));
   Logger.log('Backfill queued ' + added + ' email(s); they stay unread until verified processing completes.');
-  return {mode:'queued', added:added, queueLength:queued.length};
+  return {mode:'queued', added:added, queueLength:queued.length, skippedQueueFull:skippedQueueFull};
 }

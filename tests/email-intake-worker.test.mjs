@@ -30,7 +30,7 @@ test('hourly deal worker makes zero Netlify requests when the Gmail queue is emp
 
 test('duplicate-only email is recognized at intake and never contacts Netlify', () => {
   const text='#1\n50% off Code: SAVE0001\n10.00(Reg.20.00)\nhttps://www.amazon.com/dp/B000000001';
-  const fingerprint='asin:B000000001|code:SAVE0001';
+  const fingerprint='asin:B000000001|code:SAVE0001|price:10.00';
   const key='EMAIL_OFFER_'+createHash('sha256').update(fingerprint).digest('hex');
   const message={getId:()=> 'msg-1',isUnread:()=>true,getFrom:()=> 'Seller <seller@example.com>',getBody:()=>'',getPlainBody:()=>text,getSubject:()=> 'Amazon deals',getDate:()=>new Date() ,markRead(){this.read=true;}};
   const thread={getMessages:()=>[message],isUnread:()=>true,addLabel(){},getId:()=> 'thread-1'};

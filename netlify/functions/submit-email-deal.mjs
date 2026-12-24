@@ -264,19 +264,25 @@ function canonicalAmazonUrl(rawUrl) {
   }
 }
 
-function getDedupKeys({ asin, discountCode, amazonUrl, productUrl }) {
+function normalizedPriceKey(value) {
+  const n = Number(String(value ?? '').replace(/[$,]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : null;
+}
+
+// Offer identity = product + promo code + deal price (when known). The same
+// ASIN+code at a DIFFERENT price is a legitimate updated offer and must not
+// be skipped as a duplicate; the same ASIN+code+price is a duplicate across
+// emails, retries and backfill. This format is shared with the Apps Script
+// intake fingerprint (docs/email-intake-worker.gs) and the queue planner
+// (lib/email-queue-plan.mjs offerKey) so all three agree.
+export function getDedupKeys({ asin, discountCode, amazonUrl, productUrl, dealPrice, price }) {
   const code = String(discountCode || '').trim().toUpperCase();
   const urlKey = canonicalAmazonUrl(amazonUrl || productUrl || '');
+  const priceKey = normalizedPriceKey(dealPrice ?? price);
+  const suffix = (code ? `|code:${code}` : '') + (priceKey ? `|price:${priceKey}` : '');
   const keys = new Set();
-
-  // A coupon is a separate offer. Do not block a newly emailed code for the
-  // same ASIN just because an older code has expired. Coded offers are
-  // deduplicated by product + code; offers without a code use the product key.
-  if (urlKey) keys.add(code ? `${urlKey}|code:${code}` : urlKey);
-  if (asin) {
-    const asinKey = `asin:${String(asin).toUpperCase()}`;
-    keys.add(code ? `${asinKey}|code:${code}` : asinKey);
-  }
+  if (urlKey) keys.add(`${urlKey}${suffix}`);
+  if (asin) keys.add(`asin:${String(asin).toUpperCase()}${suffix}`);
   return keys;
 }
 
@@ -665,15 +671,67 @@ function extractExpirationDate(context) {
   return null;
 }
 
-function extractImageForProduct(rawHtml, cdnImages, asin, url) {
+function usableCardImage(value) {
+  const clean = decodeEmailImage(value || '').trim();
+  // Embedded cid:/data: images cannot be published as a URL; tracking pixels
+  // and sprites are not product photos. Leave those empty so canonical
+  // product-page enrichment can supply a real image instead.
+  if (!/^https?:\/\//i.test(clean)) return null;
+  if (/thumbnail|sprite|pixel|tracking|transparent|spacer|1x1/i.test(clean)) return null;
+  return clean;
+}
+
+function imageFromImgTag(tag) {
+  for (const name of ['src', 'data-src', 'data-original', 'data-lazy-src']) {
+    const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
+    const usable = match && usableCardImage(match[1]);
+    if (usable) return usable;
+  }
+  const srcset = tag.match(/\bsrcset\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+  for (const item of srcset.split(',')) {
+    const usable = usableCardImage(item.trim().split(/\s+/)[0]);
+    if (usable) return usable;
+  }
+  return null;
+}
+
+// Map ASIN -> image only when the image is inside that product's own anchor
+// (typical seller card: <a href=".../dp/ASIN"><img ...></a>) or explicitly
+// tagged with the ASIN. This associates CDN/embedded-hosted card images with
+// the correct product without ever borrowing a neighbouring card's image.
+export function extractCardImages(html) {
+  const source = decodeEmailImage(html || '');
+  const map = new Map();
+  const anchorRe = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const match of source.matchAll(anchorRe)) {
+    const asin = match[1].match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase();
+    if (!asin || map.has(asin)) continue;
+    for (const tag of match[2].match(/<img\b[^>]*>/gi) || []) {
+      const image = imageFromImgTag(tag);
+      if (image) { map.set(asin, image); break; }
+    }
+  }
+  for (const tag of source.match(/<img\b[^>]*>/gi) || []) {
+    const asin = tag.match(/data-asin\s*=\s*["']([A-Z0-9]{10})["']/i)?.[1]?.toUpperCase();
+    if (!asin || map.has(asin)) continue;
+    const image = imageFromImgTag(tag);
+    if (image) map.set(asin, image);
+  }
+  return map;
+}
+
+function extractImageForProduct(rawHtml, cdnImages, asin, url, cardImages) {
+  if (asin && cardImages?.has(String(asin).toUpperCase())) {
+    return cardImages.get(String(asin).toUpperCase());
+  }
   if (!cdnImages.length) return null;
-  // 1. ASIN match (most reliable)
+  // ASIN match in the CDN URL (most reliable loose match)
   if (asin) {
     const match = cdnImages.find(img => img.includes(asin));
     if (match) return match;
   }
   // A nearby email image can belong to a different product card. Without an
-  // ASIN match, leave the image empty for canonical product-page enrichment.
+  // ASIN/card match, leave the image empty for canonical enrichment.
   return null;
 }
 
@@ -720,6 +778,7 @@ async function fetchAmazonMeta(url) {
 export async function extractAllProducts(rawHtml, plainText, emailText) {
   const imageSource = [rawHtml, emailText, plainText].filter(Boolean).join('\n');
   const cdnImages = extractCdnImages(imageSource);
+  const cardImages = extractCardImages(imageSource);
   const combined = rawHtml + '\n' + (plainText || '') + '\n' + (emailText || '');
   // Normalize explicit bold field labels before splitting, so neighboring offers stay separate.
   const structuredText = (plainText || emailText || htmlToTextWithLines(rawHtml))
@@ -760,7 +819,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         expirationDateInvalid: fields.expirationDateInvalid || false,
         ambiguousProductLinks: fields.ambiguousProductLinks || false,
         requireVerifiedTitle: fields.requireVerifiedTitle,
-        imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl) || null,
+        imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, fields.amazonUrl, cardImages) || null,
       });
     }
     structuredCount = drafts.length;
@@ -788,7 +847,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
       originalPrice:  null,
       discountCode:   null,
       expirationDate: null,
-      imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, url) || null,
+      imageUrl:       extractImageForProduct(imageSource, cdnImages, asin, url, cardImages) || null,
       requireVerifiedTitle: true,
     };
 
@@ -1023,94 +1082,181 @@ function emailJobSummary(job) {
   return {summary,balanced,terminal:complete(job.queue)};
 }
 
+
+// ---- Concurrency: job lock + submissions-index merge -----------------------
+// @netlify/blobs v8 has no conditional-write/CAS API (set/setJSON are
+// unconditional; getWithMetadata only returns an etag). Strongest available
+// protection: a per-job lock record with a unique owner token, written then
+// read back after a short settle delay (last writer wins, losers see a
+// different owner and back off), a 12-minute lease for crash recovery, an
+// owner check before checkpointing, and idempotent batch application
+// (stable IDs + price-aware dedupe keys) so even a rare double-run cannot
+// create duplicate deals.
+const EMAIL_JOB_LEASE_MS = 12 * 60 * 1000;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function acquireEmailJobLock(jobs, jobId, now, settleMs) {
+  const key = 'lock-' + jobId;
+  const existing = await jobs.get(key, { type: 'json' }).catch(() => null);
+  if (existing?.owner && Date.parse(existing.leaseUntil || '') > now) return null;
+  const owner = createHash('sha256')
+    .update(jobId + '|' + now + '|' + Math.random() + '|' + Math.random())
+    .digest('hex');
+  await jobs.setJSON(key, { owner, leaseUntil: new Date(now + EMAIL_JOB_LEASE_MS).toISOString(), acquiredAt: new Date(now).toISOString() });
+  if (settleMs > 0) await sleep(settleMs);
+  const verify = await jobs.get(key, { type: 'json' }).catch(() => null);
+  return verify?.owner === owner ? owner : null;
+}
+
+async function emailJobLockHeldBy(jobs, jobId, owner) {
+  const current = await jobs.get('lock-' + jobId, { type: 'json' }).catch(() => null);
+  return current?.owner === owner;
+}
+
+async function releaseEmailJobLock(jobs, jobId, owner) {
+  if (await emailJobLockHeldBy(jobs, jobId, owner)) {
+    await jobs.delete('lock-' + jobId).catch(() => {});
+  }
+}
+
+// Merge ids into the submissions index without losing concurrent writers'
+// entries: re-read, union (new ids first), write, read back and verify our
+// ids survived; retry the merge if a concurrent overwrite dropped them.
+// Legacy writers that blindly overwrite are healed on our next merge because
+// we union whatever is currently stored instead of replacing it.
+export async function mergeSubmissionsIndex(store, ids, attempts = 5) {
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  if (!wanted.length) return;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const latest = await store.get('index', { type: 'json' }).catch(() => null);
+    const existing = Array.isArray(latest) ? latest : [];
+    const merged = [...wanted, ...existing.filter(id => !wanted.includes(id))];
+    await store.set('index', JSON.stringify(merged));
+    const verify = await store.get('index', { type: 'json' }).catch(() => null);
+    if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
+  }
+  throw Error('Could not merge submissions index after ' + attempts + ' attempts');
+}
+
+function receiptFromJob(job, stateOverride) {
+  const { summary, balanced, terminal } = emailJobSummary(job);
+  const done = terminal && balanced;
+  const outcomes = done ? [
+    ...(job.queue.duplicateKeys || []).map(keys => ({ keys, state: 'duplicate' })),
+    ...job.queue.items.map(item => ({ keys: item.keys || [], state: item.state })),
+  ] : undefined;
+  return {
+    state: stateOverride || job.state,
+    startedAt: job.createdAt,
+    finishedAt: job.finishedAt || null,
+    checkpoint: job.batch,
+    summary,
+    completionVerified: done && balanced && summary.failed === 0 && job.state === 'completed',
+    ...(outcomes ? { outcomes } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /** Initialize or advance one durable, sequential batch of at most 50 email products. */
-export async function processEmailImportBatch(request,jobId,{now=Date.now()}={}) {
+export async function processEmailImportBatch(request,jobId,{now=Date.now(),lockSettleMs=300}={}) {
   if(!/^[a-f0-9]{64}$/.test(jobId||''))throw Error('Invalid email import job identifier');
   const jobs=getStore({name:'email-import-jobs',consistency:'strong'});
   const receipts=getStore({name:'email-import-receipts',consistency:'strong'});
   const submissions=getStore('submissions');
+
+  // Serialize invocations for this job BEFORE creating/advancing it, so a
+  // duplicate submit or double continuation cannot run the same batch twice.
+  const owner=await acquireEmailJobLock(jobs,jobId,now,lockSettleMs);
   let job=await jobs.get('job-'+jobId,{type:'json'});
-
-  if(!job){
-    const body=await request.json();
-    const rawHtml=body.htmlBody||body.html||'';
-    const plainText=body.textBody||body.text||'';
-    const emailText=body.emailText||body.email||'';
-    if(!rawHtml&&!plainText&&!emailText)throw Error('No email content received');
-    const {drafts,urlsFound}=await extractAllProducts(rawHtml,plainText,emailText);
-    const validDrafts=[],rejectedDrafts=[];
-    for(let i=0;i<drafts.length;i++){
-      const check=validateDraft(drafts[i],i);
-      if(check.valid)validDrafts.push(drafts[i]);
-      else rejectedDrafts.push({asin:drafts[i].asin,url:drafts[i].amazonUrl,issues:check.issues});
-    }
-    const index=await submissions.get('index',{type:'json'}).catch(()=>null);
-    const indexArr=Array.isArray(index)?index:[];
-    // Scan the submissions index once for this job. Later batches use this saved key snapshot.
-    const knownKeys=await loadExistingDedupKeys(submissions,indexArr);
-    const queue=planEmail(validDrafts,[...knownKeys],draft=>[...getDedupKeys(draft)]);
-    queue.total=validDrafts.length;
-    job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],batch:0,leaseUntil:null};
-    await jobs.setJSON('job-'+jobId,job);
-  }
-
-  if(job.state==='completed'||job.state==='needs-review'){
+  if(!owner){
+    if(!job)return {state:'running',continue:false,complete:false,balanced:false,summary:null,batch:0};
     const snapshot=emailJobSummary(job);
-    return {state:job.state,continue:false,complete:snapshot.terminal,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
+    return {state:job.state==='completed'||job.state==='needs-review'?job.state:'running',continue:false,complete:snapshot.terminal,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
   }
-  if(job.state==='running'&&Date.parse(job.leaseUntil||'')>now){
-    const snapshot=emailJobSummary(job);
-    return {state:'running',continue:false,complete:false,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
-  }
-
-  job.state='running';
-  job.leaseUntil=new Date(now+12*60*1000).toISOString();
-  await jobs.setJSON('job-'+jobId,job);
-  await receipts.setJSON('job-'+jobId,{state:'running',startedAt:job.createdAt,checkpoint:job.batch,summary:emailJobSummary(job).summary});
-
-  const batch=nextBatch(job.queue);
-  const knownKeys=new Set(job.knownKeys);
-  let indexArr=await submissions.get('index',{type:'json'}).catch(()=>[]);
-  if(!Array.isArray(indexArr))indexArr=[];
-  const ids=[],deals=[],results=[];
-  for(const {item,index} of batch){
-    const attempts=Number(item.attempts||0)+1;
-    item.attempts=attempts;
-    try{
-      if(hasAnyDedupKey(item.keys||getDedupKeys(item.draft),knownKeys)){
-        results.push({index,state:'duplicate'});
-        continue;
+  try {
+    if(!job){
+      const body=await request.json();
+      const rawHtml=body.htmlBody||body.html||'';
+      const plainText=body.textBody||body.text||'';
+      const emailText=body.emailText||body.email||'';
+      if(!rawHtml&&!plainText&&!emailText)throw Error('No email content received');
+      const {drafts,urlsFound}=await extractAllProducts(rawHtml,plainText,emailText);
+      const validDrafts=[],rejectedDrafts=[];
+      for(let i=0;i<drafts.length;i++){
+        const check=validateDraft(drafts[i],i);
+        if(check.valid)validDrafts.push(drafts[i]);
+        else rejectedDrafts.push({asin:drafts[i].asin,url:drafts[i].amazonUrl,issues:check.issues});
       }
-      const record=await saveDraft(item.draft,submissions,indexArr,ids,deals,knownKeys);
-      if(!record)results.push({index,state:'blocked'});
-      else results.push({index,state:record.status==='approved'?'approved':'pending-review'});
-    }catch(error){
-      console.warn(`[email-import] Product ${index+1} failed on attempt ${attempts}: ${error.message}`);
-      results.push({index,state:'failed'});
+      const index=await submissions.get('index',{type:'json'}).catch(()=>null);
+      const indexArr=Array.isArray(index)?index:[];
+      // Scan the submissions index once for this job. Later batches use this saved key snapshot.
+      const knownKeys=await loadExistingDedupKeys(submissions,indexArr);
+      const queue=planEmail(validDrafts,[...knownKeys],draft=>[...getDedupKeys(draft)]);
+      queue.total=validDrafts.length;
+      job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],batch:0,leaseUntil:null};
+      await jobs.setJSON('job-'+jobId,job);
     }
+
+    if(job.state==='completed'||job.state==='needs-review'){
+      // Repair a stale/missing receipt from the durable job so the Apps
+      // Script worker can always finalize instead of re-posting forever.
+      await receipts.setJSON('job-'+jobId,receiptFromJob(job));
+      const snapshot=emailJobSummary(job);
+      return {state:job.state,continue:false,complete:snapshot.terminal,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
+    }
+
+    job.state='running';
+    job.leaseUntil=new Date(now+EMAIL_JOB_LEASE_MS).toISOString();
+    await jobs.setJSON('job-'+jobId,job);
+    await receipts.setJSON('job-'+jobId,receiptFromJob(job,'running'));
+
+    const batch=nextBatch(job.queue);
+    const knownKeys=new Set(job.knownKeys);
+    let indexArr=await submissions.get('index',{type:'json'}).catch(()=>[]);
+    if(!Array.isArray(indexArr))indexArr=[];
+    const ids=[],deals=[],results=[];
+    for(const {item,index} of batch){
+      const attempts=Number(item.attempts||0)+1;
+      item.attempts=attempts;
+      try{
+        if(hasAnyDedupKey(item.keys||getDedupKeys(item.draft),knownKeys)){
+          results.push({index,state:'duplicate'});
+          continue;
+        }
+        const record=await saveDraft(item.draft,submissions,indexArr,ids,deals,knownKeys);
+        if(!record)results.push({index,state:'blocked'});
+        else results.push({index,state:record.status==='approved'?'approved':'pending-review'});
+      }catch(error){
+        console.warn(`[email-import] Product ${index+1} failed on attempt ${attempts}: ${error.message}`);
+        results.push({index,state:'failed'});
+      }
+    }
+    applyResults(job.queue,results);
+    job.knownKeys=[...knownKeys];
+    job.batch++;
+    // Index merge BEFORE the job checkpoint: if either write fails, the
+    // batch is retried and stable IDs/prior-record checks make re-applying
+    // it duplicate-free; saved products are never stranded off-index.
+    if(ids.length)await mergeSubmissionsIndex(submissions,ids);
+
+    // If our lease expired mid-batch and another invocation took over, do
+    // not overwrite its checkpoint; that invocation resumes safely.
+    if(!await emailJobLockHeldBy(jobs,jobId,owner)){
+      const snapshot=emailJobSummary(job);
+      return {state:'running',continue:false,complete:false,balanced:snapshot.balanced,summary:snapshot.summary,batch:job.batch};
+    }
+    const {summary,balanced,terminal}=emailJobSummary(job);
+    const done=terminal&&balanced;
+    job.state=done?(summary.failed===0&&summary.extracted>0?'completed':'needs-review'):'queued';
+    job.leaseUntil=null;
+    job.updatedAt=new Date().toISOString();
+    if(done)job.finishedAt=job.updatedAt;
+    await jobs.setJSON('job-'+jobId,job);
+    await receipts.setJSON('job-'+jobId,receiptFromJob(job));
+    return {state:job.state,continue:!done,complete:terminal,balanced,summary,batch:job.batch};
+  } finally {
+    await releaseEmailJobLock(jobs,jobId,owner);
   }
-  applyResults(job.queue,results);
-  job.knownKeys=[...knownKeys];
-  job.batch++;
-  if(results.some(result=>result.state==='approved'||result.state==='pending-review')){
-    const latest=await submissions.get('index',{type:'json'}).catch(()=>[]);
-    const merged=Array.isArray(latest)?latest:[...indexArr];
-    for(const id of ids)if(!merged.includes(id))merged.unshift(id);
-    await submissions.set('index',JSON.stringify(merged));
-  }
-  const {summary,balanced,terminal}=emailJobSummary(job);
-  const done=terminal&&balanced;
-  job.state=done?(summary.failed===0&&summary.extracted>0?'completed':'needs-review'):'queued';
-  job.leaseUntil=null;
-  job.updatedAt=new Date().toISOString();
-  if(done)job.finishedAt=job.updatedAt;
-  await jobs.setJSON('job-'+jobId,job);
-  const outcomes=done?[
-    ...(job.queue.duplicateKeys||[]).map(keys=>({keys,state:'duplicate'})),
-    ...job.queue.items.map(item=>({keys:item.keys||[],state:item.state})),
-  ]:undefined;
-  await receipts.setJSON('job-'+jobId,{state:job.state,startedAt:job.createdAt,finishedAt:job.finishedAt||null,checkpoint:job.batch,summary,completionVerified:done&&balanced&&summary.failed===0,...(outcomes?{outcomes}:{})});
-  return {state:job.state,continue:!done,complete:terminal,balanced,summary,batch:job.batch};
 }
 
 export default async (req) => {
@@ -1186,7 +1332,7 @@ export default async (req) => {
         }
       }));
       savedRecords.push(...records.filter(Boolean));
-      if (records.some(Boolean)) await store.set('index', JSON.stringify(indexArr));
+      if (ids.length) await mergeSubmissionsIndex(store, ids);
     }
     console.log(`[Phase 3] Complete: ${savedRecords.length} records saved`);
 

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 const SOURCE = resolve('netlify/functions/submit-email-deal.mjs');
 async function loadImporter() {
   const source = await readFile(SOURCE, 'utf8');
-  globalThis.__emailImportMocks = { stores: new Map(), fetchCalls: [], failOnce: new Set(), failNextSubmissionWrite: false, oldRecordReads: 0, console: { log(){}, warn(){} } };
+  globalThis.__emailImportMocks = { stores: new Map(), fetchCalls: [], failOnce: new Set(), failNextSubmissionWrite: false, failNextJobWrite: false, failNextReceiptWrite: false, failNextIndexWrite: false, failNextIndexWrites: 0, onIndexWrite: null, oldRecordReads: 0, console: { log(){}, warn(){} } };
   const transformed = source
     .replace('import { getStore } from "@netlify/blobs";', `const getStore = globalThis.__emailImportMocks.getStore;`)
     .replace("import { createHash } from 'node:crypto';", `const { createHash } = await import('node:crypto');`)
@@ -28,9 +28,16 @@ async function loadImporter() {
       },
       async set(id, value) {
         if(key==='submissions'&&String(id).startsWith('sub_email_')&&globalThis.__emailImportMocks.failNextSubmissionWrite){globalThis.__emailImportMocks.failNextSubmissionWrite=false;throw Error('simulated transient store failure');}
+        if(key==='submissions'&&id==='index'&&globalThis.__emailImportMocks.failNextIndexWrites>0){globalThis.__emailImportMocks.failNextIndexWrites--;throw Error('simulated index write failure');}
         map.set(id, value);
+        if(key==='submissions'&&id==='index'&&globalThis.__emailImportMocks.onIndexWrite)globalThis.__emailImportMocks.onIndexWrite(map);
       },
-      async setJSON(id, value) { map.set(id, structuredClone(value)); },
+      async setJSON(id, value) {
+        if(key==='email-import-jobs'&&String(id).startsWith('job-')&&globalThis.__emailImportMocks.failNextJobWrite){globalThis.__emailImportMocks.failNextJobWrite=false;throw Error('simulated job checkpoint failure');}
+        if(key==='email-import-receipts'&&globalThis.__emailImportMocks.failNextReceiptWrite){globalThis.__emailImportMocks.failNextReceiptWrite=false;throw Error('simulated receipt write failure');}
+        map.set(id, structuredClone(value));
+      },
+      async delete(id) { map.delete(id); },
     };
   };
   globalThis.__emailImportMocks.getStore = getStore;
@@ -122,7 +129,7 @@ test('background handler automatically chains one continuation request until the
   globalThis.__backgroundMocks = {
     submit: async () => new Response('{}'),
     process: async () => { calls++; return { continue: calls < 10 }; },
-    getStore: () => ({ get: async () => null, setJSON: async () => {} }),
+    getStore: () => ({ get: async () => null, setJSON: async () => {}, delete: async () => {} }),
   };
   process.env.EMAIL_IMPORT_TOKEN = 'x'.repeat(40);
   const transformed = source
