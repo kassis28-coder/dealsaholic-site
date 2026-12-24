@@ -1,4 +1,0 @@
-# Local Netlify folder
-.netlify
-.pnpm-store/
-node_modules/

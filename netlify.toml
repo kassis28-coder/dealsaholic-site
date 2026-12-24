@@ -1,90 +1,25 @@
 [build]
+  command = "echo Email-only test"
   publish = "public"
   functions = "netlify/functions"
-
+[build.environment]
+  NODE_VERSION = "22"
+  EMAIL_IMPORT_STORE_PREFIX = "preview-"
 [functions]
   node_bundler = "esbuild"
-
 [[redirects]]
-from = "/api/deals"
-to = "/.netlify/functions/get-deals"
-status = 200
-
-[[redirects]]
-from = "/api/community"
-to = "/.netlify/functions/community"
-status = 200
-
-[[redirects]]
-from = "/api/deal-alerts"
-to = "/.netlify/functions/deal-alerts"
-status = 200
-
-[[redirects]]
-  from = "/api/fetch-walmart-deals"
-  to = "/.netlify/functions/fetch-walmart-deals"
+  from = "/api/email-import-intake"
+  to = "/.netlify/functions/email-import-intake"
   status = 200
-
+[[redirects]]
+  from = "/api/email-import-status"
+  to = "/.netlify/functions/email-import-status"
+  status = 200
+[[redirects]]
+  from = "/api/submit-email-deal-background"
+  to = "/.netlify/functions/submit-email-deal-background"
+  status = 200
 [[redirects]]
   from = "/api/submit-email-deal"
   to = "/.netlify/functions/submit-email-deal"
   status = 200
-
-[[redirects]]
-  from = "/api/create-joylink"
-  to = "/.netlify/functions/create-joylink"
-  status = 200
-
-[[redirects]]
-  from = "/api/deal-image"
-  to = "/.netlify/functions/social-image"
-  status = 200
-
-[[redirects]]
-  from = "/api/post-to-facebook"
-  to = "/.netlify/functions/post-to-facebook"
-  status = 200
-
-# Permanent, server-rendered store and category pages for search engines and
-# visitors. The homepage keeps the same visual layout and links into these URLs.
-[[redirects]]
-  from = "/amazon-deals"
-  to = "/.netlify/functions/seo-landing?landing=amazon"
-  status = 200
-
-[[redirects]]
-  from = "/walmart-deals"
-  to = "/.netlify/functions/seo-landing?landing=walmart"
-  status = 200
-
-[[redirects]]
-  from = "/promo-codes"
-  # Send shoppers to the interactive catalog. It includes every public,
-  # approved email submission (including approved deals without a code),
-  # provides search/filter controls, and retains the report-for-review buttons.
-  to = "/?store=all&category=promo"
-  status = 302
-
-[[redirects]]
-  from = "/telegram-deals"
-  to = "/.netlify/functions/seo-landing?landing=telegram"
-  status = 200
-
-[[redirects]]
-  from = "/deals/:category"
-  to = "/.netlify/functions/seo-landing?category=:category"
-  status = 200
-
-# Render deal pages server-side so Facebook and other sharing services receive
-# the product image, while the page keeps the original working deal behavior.
-[[redirects]]
-  from = "/deal.html"
-  to = "/.netlify/functions/deal-meta"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/deal"
-  to = "/.netlify/functions/deal-meta"
-  status = 200
-  force = true
