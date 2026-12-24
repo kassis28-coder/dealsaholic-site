@@ -1,4 +1,4 @@
-import submitEmailDeal, { processEmailImportBatch } from './submit-email-deal.mjs';
+import submitEmailDeal, { processEmailImportBatch, emailStoreName } from './submit-email-deal.mjs';
 import { getStore } from '@netlify/blobs';
 import { timingSafeEqual } from 'node:crypto';
 
@@ -22,7 +22,7 @@ export default async function handler(request, context, {fetcher=fetch}={}) {
   }
   if(!authorized(request))throw new Error('Unauthorized email import');
   if (!/^[a-f0-9]{64}$/.test(jobId)) throw new Error('Invalid job identifier');
-  const store = getStore({name: 'email-import-receipts', consistency: 'strong'});
+  const store = getStore({name: emailStoreName('email-import-receipts'), consistency: 'strong'});
   const key = 'job-' + jobId;
   try {
     const result = await processEmailImportBatch(request,jobId);

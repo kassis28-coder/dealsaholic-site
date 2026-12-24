@@ -14,8 +14,10 @@
 // /api/email-import-status, summary balanced, saved+duplicates+rejected
 // +blocked+failed == extracted, every saved record has an image or a
 // reviewReason naming the missing image, index contains every saved id.
-// Cleanup: preview deploys have isolated Blob stores per deploy context;
-// delete the preview deploy / let it expire. Never point this at prod.
+// Cleanup: WARNING — Netlify Blobs getStore() is SITE-scoped, so a Deploy
+// Preview on the production site shares production stores. Only run --send
+// against a SEPARATE preview site, or a preview with
+// EMAIL_IMPORT_STORE_PREFIX set (see PREVIEW-TEST-PLAN.md). Never prod.
 import { createHash } from 'node:crypto';
 
 const args = process.argv.slice(2);
@@ -54,7 +56,7 @@ async function main() {
   console.log(JSON.stringify({
     products: count, htmlBytes: Buffer.byteLength(htmlBody), textBytes: Buffer.byteLength(textBody),
     payloadBytes: Buffer.byteLength(payload),
-    limits: { appsScriptUrlFetchPayload: '50 MB (UrlFetchApp)', netlifyFunctionRequestBody: '6 MB sync / background higher; verify in preview' },
+    limits: { appsScriptUrlFetchPayload: '50 MB (UrlFetchApp)', netlifySyncIntake: '6 MB buffered', netlifyBackground: '256 KB (empty-body continuation only)' },
     withinAppsScript: Buffer.byteLength(payload) < 50 * 1024 * 1024,
   }, null, 2));
   const asins = opt('--amazon', null);
@@ -65,8 +67,15 @@ async function main() {
     if (!base.includes('--') || !base.endsWith('.netlify.app')) throw Error('Refusing: PREVIEW_URL must be a Netlify preview/branch URL (contains --), never production.');
     if (token.length < 32) throw Error('EMAIL_IMPORT_TOKEN (preview value, >=32 chars) required.');
     const jobId = createHash('sha256').update('preview-' + Date.now()).digest('hex');
-    const res = await fetch(`${base}/api/submit-email-deal-background?job=${jobId}`, {
+    // Complete email goes to the synchronous intake (6 MB); the background
+    // endpoint (256 KB cap) only ever receives an empty continuation body.
+    const intake = await fetch(`${base}/api/email-import-intake?job=${jobId}`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: payload,
+    });
+    console.log('intake status', intake.status, await intake.text());
+    if (!intake.ok) throw Error('intake failed');
+    const res = await fetch(`${base}/api/submit-email-deal-background?job=${jobId}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}',
     });
     console.log('submit status', res.status, 'job', jobId);
     for (let i = 0; i < 60; i++) {

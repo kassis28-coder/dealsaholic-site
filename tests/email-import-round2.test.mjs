@@ -208,8 +208,8 @@ test('failed continuation leaves job resumable and preserves receipt checkpoint'
   };
   process.env.EMAIL_IMPORT_TOKEN = 't'.repeat(40);
   const transformed = source
-    .replace("import submitEmailDeal, { processEmailImportBatch } from './submit-email-deal.mjs';",
-      'const submitEmailDeal=globalThis.__r2Bg.submit; const processEmailImportBatch=globalThis.__r2Bg.process;')
+    .replace("import submitEmailDeal, { processEmailImportBatch, emailStoreName } from './submit-email-deal.mjs';",
+      'const submitEmailDeal=globalThis.__r2Bg.submit; const processEmailImportBatch=globalThis.__r2Bg.process; const emailStoreName=(n)=>n;')
     .replace("import { getStore } from '@netlify/blobs';", 'const getStore=globalThis.__r2Bg.getStore;')
     .replace("import { timingSafeEqual } from 'node:crypto';", "const { timingSafeEqual }=await import('node:crypto');");
   const { default: handler } = await import(`data:text/javascript;base64,${Buffer.from(transformed).toString('base64')}`);

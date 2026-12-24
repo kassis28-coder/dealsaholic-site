@@ -1,4 +1,5 @@
 import { getStore } from '@netlify/blobs';
+import { emailStoreName } from './submit-email-deal.mjs';
 import { timingSafeEqual } from 'node:crypto';
 function authorized(request){
   const secret=process.env.EMAIL_IMPORT_TOKEN;
@@ -13,7 +14,7 @@ export default async function handler(request) {
   if(!authorized(request))return reply({error:'Unauthorized'},401);
   const job = new URL(request.url).searchParams.get('job');
   if (!/^[a-f0-9]{64}$/.test(job || '')) return reply({error:'Invalid job'},400);
-  const receipt = await getStore({name:'email-import-receipts',consistency:'strong'}).get('job-'+job,{type:'json'});
+  const receipt = await getStore({name:emailStoreName('email-import-receipts'),consistency:'strong'}).get('job-'+job,{type:'json'});
   return receipt ? reply(receipt) : reply({state:'unknown'});
 }
 export const config = {path:'/api/email-import-status'};

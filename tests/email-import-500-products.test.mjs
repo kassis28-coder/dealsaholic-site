@@ -133,7 +133,7 @@ test('background handler automatically chains one continuation request until the
   };
   process.env.EMAIL_IMPORT_TOKEN = 'x'.repeat(40);
   const transformed = source
-    .replace("import submitEmailDeal, { processEmailImportBatch } from './submit-email-deal.mjs';", 'const submitEmailDeal=globalThis.__backgroundMocks.submit; const processEmailImportBatch=globalThis.__backgroundMocks.process;')
+    .replace("import submitEmailDeal, { processEmailImportBatch, emailStoreName } from './submit-email-deal.mjs';", 'const submitEmailDeal=globalThis.__backgroundMocks.submit; const processEmailImportBatch=globalThis.__backgroundMocks.process; const emailStoreName=(n)=>n;')
     .replace("import { getStore } from '@netlify/blobs';", 'const getStore=globalThis.__backgroundMocks.getStore;')
     .replace("import { timingSafeEqual } from 'node:crypto';", "const { timingSafeEqual }=await import('node:crypto');");
   const { default: handler } = await import(`data:text/javascript;base64,${Buffer.from(transformed).toString('base64')}`);
@@ -156,7 +156,7 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
   let legacyCalls=0;
   globalThis.__backgroundMocks={submit:async()=>{legacyCalls++;return new Response('{}');},process:(request,job)=>{actualProcessorCalls++;return importer.processEmailImportBatch(request,job);},getStore:mocks.getStore};
   const bgTransformed=bgSource
-    .replace("import submitEmailDeal, { processEmailImportBatch } from './submit-email-deal.mjs';",'const submitEmailDeal=globalThis.__backgroundMocks.submit; const processEmailImportBatch=globalThis.__backgroundMocks.process;')
+    .replace("import submitEmailDeal, { processEmailImportBatch, emailStoreName } from './submit-email-deal.mjs';",'const submitEmailDeal=globalThis.__backgroundMocks.submit; const processEmailImportBatch=globalThis.__backgroundMocks.process; const emailStoreName=(n)=>n;')
     .replace("import { getStore } from '@netlify/blobs';",'const getStore=globalThis.__backgroundMocks.getStore;')
     .replace("import { timingSafeEqual } from 'node:crypto';","const { timingSafeEqual }=await import('node:crypto');");
   const {default:background}=await import(`data:text/javascript;base64,${Buffer.from(bgTransformed).toString('base64')}#end-to-end`);
@@ -176,6 +176,13 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
       if(u.pathname.endsWith('/email-import-status')){
         const receipt=mocks.getStore('email-import-receipts');
         return response(receipt&&mocks.stores.get('email-import-receipts').get('job-'+u.searchParams.get('job'))||{state:'unknown'});
+      }
+      if(u.pathname.endsWith('/email-import-intake')){
+        // Synchronous intake (6 MB): complete email stored durably; the
+        // background endpoint (256 KB cap) only gets an empty body.
+        const job=u.searchParams.get('job');
+        mocks.getStore('email-import-jobs').set('payload-'+job, options.payload);
+        return response({stored:true,bytes:Buffer.byteLength(options.payload||'')});
       }
       if(u.pathname.endsWith('/submit-email-deal-background')){
         const job=u.searchParams.get('job');const payload=options.payload?JSON.parse(options.payload):{};
@@ -208,5 +215,6 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
   assert.equal(JSON.parse(scriptProps.EMAIL_IMPORT_QUEUED).length,0);
   assert.equal(mocks.fetchCalls.length,500);
   assert.equal(calls.filter(url=>url.includes('submit-email-deal-background')).length,1);
+  assert.equal(calls.filter(url=>url.includes('email-import-intake')).length,1);
   assert.equal(calls.filter(url=>url.includes('email-import-status')).length,2);
 });

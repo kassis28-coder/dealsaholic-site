@@ -4,6 +4,19 @@ import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-
 
 const AFFILIATE_TAG = process.env.AMAZON_PARTNER_TAG || 'daholic-20';
 
+// Preview isolation (defense in depth): Netlify Blobs getStore() is
+// SITE-scoped — a Deploy Preview on the production site reads/writes the
+// SAME stores as production. When EMAIL_IMPORT_STORE_PREFIX is set (preview
+// context only, e.g. "preview-"), every store this email pipeline touches
+// is namespaced away from production data. Unset in production = unchanged.
+export function emailStoreName(name) {
+  const prefix = String(process.env.EMAIL_IMPORT_STORE_PREFIX || '').replace(/[^a-zA-Z0-9-_]/g, '');
+  return prefix ? prefix + name : name;
+}
+function emailStore(name, options) {
+  return options ? getStore({ ...options, name: emailStoreName(name) }) : getStore(emailStoreName(name));
+}
+
 // Explicit sexual/adult products are never stored. Keep this deliberately
 // specific so ordinary products that merely use words such as "adult size"
 // are not accidentally blocked.
@@ -1216,9 +1229,9 @@ function receiptFromJob(job, stateOverride) {
 /** Initialize or advance one durable, sequential batch of at most 50 email products. */
 export async function processEmailImportBatch(request,jobId,{now=Date.now(),lockSettleMs=300}={}) {
   if(!/^[a-f0-9]{64}$/.test(jobId||''))throw Error('Invalid email import job identifier');
-  const jobs=getStore({name:'email-import-jobs',consistency:'strong'});
-  const receipts=getStore({name:'email-import-receipts',consistency:'strong'});
-  const submissions=getStore('submissions');
+  const jobs=emailStore('email-import-jobs',{consistency:'strong'});
+  const receipts=emailStore('email-import-receipts',{consistency:'strong'});
+  const submissions=emailStore('submissions');
 
   // Serialize invocations for this job BEFORE creating/advancing it, so a
   // duplicate submit or double continuation cannot run the same batch twice.
@@ -1231,11 +1244,22 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
   }
   try {
     if(!job){
-      const body=await request.json();
+      // Netlify background-function request payloads are capped at 256 KB
+      // (docs.netlify.com/build/functions/configuration), far below a large
+      // seller email. The complete email therefore arrives via the
+      // synchronous /api/email-import-intake endpoint (6 MB buffered limit),
+      // which stores it as payload-<jobId>; this invocation normally
+      // carries an empty body and loads the stored payload. A non-empty
+      // body is still accepted for small/legacy direct submits.
+      let body={};
+      try{ body=await request.json(); }catch{ body={}; }
+      if(!body.htmlBody&&!body.html&&!body.textBody&&!body.text&&!body.emailText&&!body.email){
+        body=await jobs.get('payload-'+jobId,{type:'json'}).catch(()=>null)||{};
+      }
       const rawHtml=body.htmlBody||body.html||'';
       const plainText=body.textBody||body.text||'';
       const emailText=body.emailText||body.email||'';
-      if(!rawHtml&&!plainText&&!emailText)throw Error('No email content received');
+      if(!rawHtml&&!plainText&&!emailText)throw Error('No email content received (intake payload missing)');
       const {drafts,urlsFound}=await extractAllProducts(rawHtml,plainText,emailText);
       const validDrafts=[],rejectedDrafts=[];
       for(let i=0;i<drafts.length;i++){
@@ -1251,6 +1275,7 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
       queue.total=validDrafts.length;
       job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],savedIds:[],batch:0,leaseUntil:null};
       await jobs.setJSON('job-'+jobId,job);
+      await jobs.delete('payload-'+jobId).catch(()=>{});
     }
 
     if(job.state==='completed'||job.state==='needs-review'){
@@ -1359,7 +1384,7 @@ export default async (req) => {
     }
 
     // ââ PHASE 3: Save ââââââââââââââââââââââââââââââââââââââ
-    const store = getStore('submissions');
+    const store = emailStore('submissions');
     let indexArr = [];
     try {
       const existing = await store.get('index', { type: 'json' });

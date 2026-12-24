@@ -165,7 +165,14 @@ function emailAdvanceJob_(active) {
       throw e;
     }
   }
-  emailRequest_('/submit-email-deal-background?job='+encodeURIComponent(active.jobId),'post',payload);
+  if(Object.keys(payload).length){
+    // Background-function payloads are capped at 256 KB on Netlify, far
+    // below a complete seller email. Send the complete email to the
+    // synchronous intake endpoint first (6 MB limit; stored durably),
+    // then invoke the background function with an empty body.
+    emailRequest_('/email-import-intake?job='+encodeURIComponent(active.jobId),'post',payload);
+  }
+  emailRequest_('/submit-email-deal-background?job='+encodeURIComponent(active.jobId),'post',{});
   return {complete:false,receipt:status};
 }
 
