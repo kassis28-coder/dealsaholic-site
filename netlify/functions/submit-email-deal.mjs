@@ -189,7 +189,7 @@ function extractStructuredProductData(block) {
     title = cleanProductTitle(title).slice(0, 200);
   }
 
-  const dealMatch = block.match(/(?:^|\n)\s*(?:(?:Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*)Price\s*[:：\s]+\$?([\d.,]+)/im)
+  const dealMatch = block.replace(/\${2,}(?=\d)/g, '$').match(/(?:^|\n)\s*(?:(?:Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*)Price\s*[:：\s]+\$?([\d.,]+)/im)
     || block.match(/\$?(\d{1,4}(?:\.\d{2})?)(?:\s*[-–]\s*\$?\d+(?:\.\d{2})?)?\s*\(Reg\.?\s*\$?/i);
   const dealPrice = dealMatch?.[1] ? `$${dealMatch[1].replace(/,/g, '')}` : null;
 
@@ -202,7 +202,8 @@ function extractStructuredProductData(block) {
     || block.match(/\b(?:with|use|apply|enter)\s+code\s*[:：=\-]?\s*\[?([A-Z0-9]{4,20})\]?\b/i);
   const invalidCodes = new Set(['RATIO', 'PRICE', 'DATE', 'END', 'START', 'DEAL', 'CODE', 'PROMO', 'AMAZON']);
   const codeCandidate = codeMatch?.[1]?.toUpperCase() || null;
-  const discountCode = codeCandidate && !invalidCodes.has(codeCandidate) ? codeCandidate : null;
+  const noCodeRequired = /(?:^|\n)[ \t]*(?:(?:Promo|Coupon|Discount)[ \t]+)?Code[ \t]*[:：][ \t]*(?:no need code|no code required|no code needed|no code)[ \t]*(?:\r?\n|$)/i.test(block);
+  const discountCode = !noCodeRequired && codeCandidate && !invalidCodes.has(codeCandidate) ? codeCandidate : null;
 
   const urls = extractAmazonUrls(block);
   // Prefer the direct product URL when a block includes both a /dp/ link and
@@ -238,7 +239,7 @@ function extractStructuredProductData(block) {
   }
 
   const ambiguousProductLinks = urls.filter(url => /\/(?:dp|gp\/product)\//i.test(url)).length > 1;
-  return { title, dealPrice, originalPrice, discountCode: ambiguousProductLinks ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
+  return { title, dealPrice, originalPrice, noCodeRequired, discountCode: ambiguousProductLinks ? null : discountCode, amazonUrl, asin, expirationDate, expirationDateInvalid, ambiguousProductLinks, requireVerifiedTitle: true, isProductBlock: !isHeaderOnly && titleLine >= 0 };
 }
 
 function parseDollar(str) {
@@ -831,6 +832,7 @@ export async function extractAllProducts(rawHtml, plainText, emailText) {
         dealPrice:      fields.dealPrice || null,
         originalPrice:  fields.originalPrice || null,
         discountCode:   fields.discountCode || null,
+        noCodeRequired: fields.noCodeRequired === true,
         expirationDate: fields.expirationDate || null,
         expirationDateInvalid: fields.expirationDateInvalid || false,
         ambiguousProductLinks: fields.ambiguousProductLinks || false,
@@ -899,7 +901,7 @@ export function validateDraft(draft, i) {
   // A URL alone cannot reconstruct an emailed promotion. Amazon's page price
   // is often different from the coupon price, and it cannot supply the code.
   if (!draft.dealPrice) issues.push('no deal price in email');
-  if (!isValidPromoCode(draft.discountCode)) issues.push('no valid promo code in email');
+  if (!draft.noCodeRequired && !isValidPromoCode(draft.discountCode)) issues.push('no valid promo code in email');
   // Unreadable expiration dates are retained for manual review, not auto-approved.
   if (draft.ambiguousProductLinks) issues.push('multiple product links in one offer block');
   if (draft.expirationDate && new Date(draft.expirationDate).getTime() <= Date.now()) {
@@ -1000,9 +1002,10 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   if (draft.expirationDateInvalid) reviewIssues.push('invalid deal expiration date');
   if (!title) reviewIssues.push('missing title');
   if (!imageUrl) reviewIssues.push('missing image');
+  else if (!imageVerified || !meta.image) reviewIssues.push('canonical product image not verified');
   // A direct Amazon product URL/ASIN ties the extracted email image to the
   // deal even when Amazon blocks a follow-up verification fetch.
-  if (!isValidPromoCode(draft.discountCode)) reviewIssues.push('missing or invalid promo code');
+  if (!draft.noCodeRequired && !isValidPromoCode(draft.discountCode)) reviewIssues.push('missing or invalid promo code');
 
   // Amazon's title is tied to the same ASIN page from which the primary image
   // is verified. A meaningful token overlap prevents a nearby email image from
@@ -1012,7 +1015,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   const titleMatch = meta.title && title
     ? titleMatchScore(title, meta.title)
     : 0;
-  if (!draft.asin || !title || (meta.title && titleMatch < 0.5)) {
+  if (!draft.asin || !title || !meta.title || titleMatch < 0.5) {
     reviewIssues.push('title/product match could not be verified');
   }
 
