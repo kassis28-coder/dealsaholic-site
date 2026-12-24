@@ -273,7 +273,11 @@ const retiredHandler = async (req, context) => {
   if (!deal.imageUrl) {
     console.log('No image found for deal, requeueing:', deal.url);
     queue.unshift(deal);
-    await queueStore.setJSON('queue', queue);
+    // CAS requeue (Round 6): put the deal back at the head of the LATEST
+    // queue unless a concurrent writer already re-added it.
+    await updateIndex(queueStore,
+      (latest) => latest.some((e) => e?.id === deal.id) ? latest : [deal, ...latest],
+      { key: 'queue' });
     return new Response(JSON.stringify({
       success: true,
       message: 'No image found, deal requeued',
@@ -318,7 +322,13 @@ const retiredHandler = async (req, context) => {
     await updateIndex(submissionsStore, (latest) => [deal.id, ...latest.filter((id) => id !== deal.id)]);
   }
 
-  await queueStore.setJSON('queue', queue);
+  // CAS removal (Round 6): subtract only this deal's entry occurrence from
+  // the latest queue; entries queued concurrently survive.
+  const finalQueue = await updateIndex(queueStore, (latest) => {
+    const idx = latest.findIndex((e) => JSON.stringify(e) === JSON.stringify(deal));
+    if (idx === -1) return latest.filter((e) => e?.id !== deal.id);
+    return latest.filter((_, i) => i !== idx);
+  }, { key: 'queue' });
 
   return new Response(JSON.stringify({
     success: true,
@@ -326,7 +336,7 @@ const retiredHandler = async (req, context) => {
     imageUrl: deal.imageUrl,
     telegramOk,
     facebookOk,
-    queueRemaining: queue.length,
+    queueRemaining: finalQueue.length,
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };
 

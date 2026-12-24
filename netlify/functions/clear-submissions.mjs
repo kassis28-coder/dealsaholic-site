@@ -13,24 +13,38 @@ export default async (req) => {
 
   try {
     const store = getStore("submissions");
-    
-    // Get index
-    let index = [];
-    try { index = await store.get('index', { type: 'json' }) || []; } catch (e) {}
 
-    // Delete all submissions
-    for (const id of index) {
-      try { await store.delete(id); } catch (e) {}
+    // Snapshot-scoped clear (Round 6): only ids in this snapshot have
+    // their records deleted and are subtracted from the index. A deal
+    // added concurrently is not in the snapshot, so it stays indexed and
+    // its record is never orphaned. Read errors surface (500) instead of
+    // being swallowed as an empty index.
+    const raw = await store.get('index', { type: 'json', consistency: 'strong' });
+    const snapshot = Array.isArray(raw) ? raw : [];
+    const snapshotIds = new Set(snapshot);
+    const failures = [];
+    for (const id of snapshot) {
+      try { await store.delete(id); } catch (e) { failures.push({ id, error: e.message }); }
     }
-
-    // Clear index. Intentional clear-all: the empty index wins over a
-    // concurrent add, but the write is still CAS (retries on a fresh etag)
-    // so the clear is a deliberate last write, not a stale-snapshot race.
-    await updateIndex(store, () => []);
+    // CAS-subtract snapshot ids from the LATEST index. A snapshot id whose
+    // record exists again at write time (delete failed, or the deal was
+    // re-created concurrently under the same id) stays indexed.
+    const final = await updateIndex(store, async (latest) => {
+      const kept = [];
+      for (const id of latest) {
+        if (!snapshotIds.has(id)) { kept.push(id); continue; }
+        const record = await store.get(id, { type: 'json', consistency: 'strong' }).catch(() => null);
+        if (record) kept.push(id);
+      }
+      return kept;
+    });
 
     return new Response(JSON.stringify({ 
       success: true, 
-      message: `Cleared ${index.length} submissions` 
+      message: `Cleared ${snapshot.length} submissions`,
+      cleared: snapshot.length,
+      remaining: final.length,
+      failed: failures.length 
     }), {
       status: 200, headers: { 'Content-Type': 'application/json' }
     });

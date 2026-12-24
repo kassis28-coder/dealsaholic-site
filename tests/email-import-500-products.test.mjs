@@ -14,28 +14,46 @@ async function loadImporter() {
     .replace('import { getStore } from "@netlify/blobs";', `const getStore = globalThis.__emailImportMocks.getStore;`)
     .replace("import { createHash } from 'node:crypto';", `const { createHash } = await import('node:crypto');`)
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';", `const { planEmail, nextBatch, applyResults, complete } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-queue-plan.mjs')).href)});`)
+    .replace("import { updateIndex } from './lib/submissions-index.mjs';", `const { updateIndex } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/submissions-index.mjs')).href)});`)
     .replaceAll('console.', 'globalThis.__emailImportMocks.console.');
   const getStore = (name) => {
     const key = typeof name === 'string' ? name : name.name;
     if (!globalThis.__emailImportMocks.stores.has(key)) globalThis.__emailImportMocks.stores.set(key, new Map());
     const map = globalThis.__emailImportMocks.stores.get(key);
+    // Round 6: v10 conditional-write semantics (etag + onlyIfNew/onlyIfMatch).
+    const etags = map.__etags || (map.__etags = new Map());
+    const etagOf = (id) => etags.get(id) || 'etag-0';
+    const bump = (id) => { const e = 'etag-' + (Number(etagOf(id).slice(5)) + 1); etags.set(id, e); return e; };
+    const conditionOk = (id, options) => {
+      if (options?.onlyIfNew && map.has(id)) return false;
+      if (options?.onlyIfMatch && (!map.has(id) || etagOf(id) !== options.onlyIfMatch)) return false;
+      return true;
+    };
     return {
+      async getWithMetadata(id, options) {
+        if (!map.has(id)) return null;
+        const value = map.get(id);
+        return { data: options?.type === 'json' && typeof value === 'string' ? JSON.parse(value) : structuredClone(value), etag: etagOf(id) };
+      },
       async get(id, options) {
         if (key === 'submissions' && String(id).startsWith('old-')) globalThis.__emailImportMocks.oldRecordReads++;
         const value = map.get(id);
         if (value === undefined) return null;
         return options?.type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
       },
-      async set(id, value) {
+      async set(id, value, options) {
         if(key==='submissions'&&String(id).startsWith('sub_email_')&&globalThis.__emailImportMocks.failNextSubmissionWrite){globalThis.__emailImportMocks.failNextSubmissionWrite=false;throw Error('simulated transient store failure');}
         if(key==='submissions'&&id==='index'&&globalThis.__emailImportMocks.failNextIndexWrites>0){globalThis.__emailImportMocks.failNextIndexWrites--;throw Error('simulated index write failure');}
+        if (!conditionOk(id, options)) return { modified: false };
         map.set(id, value);
         if(key==='submissions'&&id==='index'&&globalThis.__emailImportMocks.onIndexWrite)globalThis.__emailImportMocks.onIndexWrite(map);
+        return { modified: true, etag: bump(id) };
       },
       async setJSON(id, value) {
         if(key==='email-import-jobs'&&String(id).startsWith('job-')&&globalThis.__emailImportMocks.failNextJobWrite){globalThis.__emailImportMocks.failNextJobWrite=false;throw Error('simulated job checkpoint failure');}
         if(key==='email-import-receipts'&&globalThis.__emailImportMocks.failNextReceiptWrite){globalThis.__emailImportMocks.failNextReceiptWrite=false;throw Error('simulated receipt write failure');}
         map.set(id, structuredClone(value));
+        return { modified: true, etag: bump(id) };
       },
       async delete(id) { map.delete(id); },
     };

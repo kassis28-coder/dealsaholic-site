@@ -60,6 +60,7 @@ async function loadModule(file, mocks, extra = '') {
     .replace("import { createHash } from 'node:crypto';", "const { createHash } = await import('node:crypto');")
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';",
       `const { planEmail, nextBatch, applyResults, complete } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-queue-plan.mjs')).href)});`)
+    .replace("import { updateIndex } from './lib/submissions-index.mjs';", `const { updateIndex } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/submissions-index.mjs')).href)});`)
     .replaceAll('console.', `globalThis.${ns}.console.`);
   globalThis[ns] = mocks;
   return import(`data:text/javascript;base64,${Buffer.from(source + extra).toString('base64')}`);

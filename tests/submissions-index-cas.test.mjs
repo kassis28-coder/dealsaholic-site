@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { updateIndex, updateJson } from "../netlify/functions/lib/submissions-index.mjs";
+import { updateIndex, updateJson, subtractSnapshot, clearIndexSnapshot, ConditionalWriteUnavailableError } from "../netlify/functions/lib/submissions-index.mjs";
 
 // Mock Netlify Blobs store with v10 conditional-write semantics:
 // getWithMetadata returns { data, etag }; set with onlyIfNew / onlyIfMatch
@@ -47,7 +47,8 @@ class MockStore {
 }
 
 // Legacy store: no getWithMetadata/etag, set() returns void and ignores
-// conditions (pre-v10 behaviour the fallback path exists for).
+// conditions (pre-v10 behaviour). Round 6: updateIndex must refuse to
+// write through it instead of using a non-atomic fallback.
 class LegacyStore {
   constructor(seed = {}) {
     this.values = new Map(Object.entries(seed).map(([k, v]) => [k, JSON.stringify(v)]));
@@ -176,15 +177,16 @@ test("conflict retry: modified:false re-reads and re-applies the transform", asy
   assert.deepEqual(final, ["mine", "concurrent", "old"]);
 });
 
-test("clear-all wins over a concurrent add, but only via CAS retry", async () => {
+test("snapshot-scoped clear: concurrent add survives, snapshot ids removed", async () => {
   const store = new MockStore({ index: ["a", "b"] });
+  const snapshot = ["a", "b"];
   store.beforeSet = (key, options, s) => {
     store.beforeSet = null;
     s.rawWrite("index", ["fresh", "a", "b"]);
   };
-  const final = await updateIndex(store, () => [], noSleep);
-  assert.deepEqual(final, []);
-  assert.deepEqual(store.read("index"), []);
+  const final = await updateIndex(store, (latest) => subtractSnapshot(latest, snapshot), noSleep);
+  assert.deepEqual(final, ["fresh"]);
+  assert.deepEqual(store.read("index"), ["fresh"]);
   assert.equal(store.setCalls, 2); // first attempt lost the race, retried
 });
 
@@ -210,20 +212,21 @@ test("append writer keeps append ordering under concurrency", async () => {
   assert.deepEqual(final, ["concurrent", "first", "mine"]);
 });
 
-test("no-conditional fallback: write + verify + retry re-applies transform", async () => {
+test("no conditional support: throws, index untouched, no blind write", async () => {
   const store = new LegacyStore({ index: ["old"] });
-  // A concurrent blind writer overwrites our first write before we verify.
-  store.afterSet = (key, s) => {
-    store.afterSet = null;
-    s.values.set("index", JSON.stringify(["concurrent", "old"]));
-  };
-  const final = await updateIndex(store, prepend("mine"), noSleep);
-  assert.deepEqual(final, ["mine", "concurrent", "old"]);
-  assert.deepEqual(store.read("index"), ["mine", "concurrent", "old"]);
+  let setCalls = 0;
+  const origSet = store.set.bind(store);
+  store.set = async (...args) => { setCalls++; return origSet(...args); };
+  await assert.rejects(
+    updateIndex(store, prepend("mine"), noSleep),
+    (e) => e instanceof ConditionalWriteUnavailableError && /Refusing to overwrite/.test(e.message),
+  );
+  assert.equal(setCalls, 0);
+  assert.deepEqual(store.read("index"), ["old"]);
 });
 
-test("no-conditional fallback: undisturbed write verifies and returns", async () => {
-  const store = new LegacyStore({ index: ["old"] });
+test("no conditional support + already-satisfied transform: returns without writing", async () => {
+  const store = new LegacyStore({ index: ["mine", "old"] });
   const final = await updateIndex(store, prepend("mine"), noSleep);
   assert.deepEqual(final, ["mine", "old"]);
   assert.deepEqual(store.read("index"), ["mine", "old"]);

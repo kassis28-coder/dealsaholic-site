@@ -1,6 +1,7 @@
 import { getStore } from "@netlify/blobs";
 import { createHash } from 'node:crypto';
 import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';
+import { updateIndex } from './lib/submissions-index.mjs';
 
 const AFFILIATE_TAG = process.env.AMAZON_PARTNER_TAG || 'daholic-20';
 
@@ -1289,13 +1290,10 @@ function emailJobSummary(job) {
 // compare-and-swap writes with bounded retry, so two concurrent writers
 // can no longer silently overwrite each other: the loser of a race gets
 // modified:false, re-reads, re-merges, and retries.
-// Residual risk, documented for reviewers: writers outside this file
-// (admin-create-deal, delete-submission, cleanup-*) still blind-overwrite
-// the index. They are out of email scope and were not modified. Mitigation
-// here: every batch re-merges ALL ids saved so far by its job (savedIds),
-// healing any index entry dropped by a blind writer while the job runs,
-// and deal records themselves (stable IDs) are never lost — only an index
-// entry could be dropped by a blind writer after a job completes.
+// Round 5 migrated every other index writer (admin, cleanup, clear-*,
+// fetchers, queue) to the same CAS helper; Round 6 removed the helper's
+// non-atomic fallback and made clear-all snapshot-scoped, so no writer
+// blind-overwrites the index and concurrent adds cannot be erased.
 const EMAIL_JOB_LEASE_MS = 12 * 60 * 1000;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -1361,33 +1359,14 @@ async function releaseEmailJobLock(jobs, jobId, owner) {
 export async function mergeSubmissionsIndex(store, ids, attempts = 10) {
   const wanted = [...new Set((ids || []).filter(Boolean))];
   if (!wanted.length) return;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const { value: latest, etag } = await getJsonWithEtag(store, 'index');
-    const existing = Array.isArray(latest) ? latest : [];
-    if (wanted.every(id => existing.includes(id))) return; // already merged
-    const merged = [...wanted, ...existing.filter(id => !wanted.includes(id))];
-    const condition = latest === null || latest === undefined
-      ? { onlyIfNew: true }
-      : (etag ? { onlyIfMatch: etag } : null);
-    if (condition) {
-      const result = await store.set('index', JSON.stringify(merged), condition);
-      if (result?.modified) return;
-      if (result && result.modified === false) {
-        // Lost a race: loop re-reads the winner's index and unions ours in.
-      } else {
-        // Legacy library returns void: verify our ids survived.
-        const verify = await store.get('index', { type: 'json' }).catch(() => null);
-        if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
-      }
-    } else {
-      // No etag available (legacy library/mock): write + verify + retry.
-      await store.set('index', JSON.stringify(merged));
-      const verify = await store.get('index', { type: 'json' }).catch(() => null);
-      if (Array.isArray(verify) && wanted.every(id => verify.includes(id))) return;
-    }
-    if (attempt + 1 < attempts) await sleep(Math.min(25 * (attempt + 1), 200) + Math.random() * 25);
-  }
-  throw Error('Could not merge submissions index after ' + attempts + ' attempts');
+  // Round 6: delegate to the shared CAS helper. There is NO non-atomic
+  // fallback: if conditional writes are unavailable this throws
+  // ConditionalWriteUnavailableError and the batch/job surfaces the error
+  // for retry, instead of blind-overwriting the production index.
+  await updateIndex(store, (latest) => {
+    if (wanted.every(id => latest.includes(id))) return latest;
+    return [...wanted, ...latest.filter(id => !wanted.includes(id))];
+  }, { attempts });
 }
 
 function receiptFromJob(job, stateOverride) {

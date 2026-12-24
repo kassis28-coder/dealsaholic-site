@@ -1,5 +1,5 @@
 import { getStore } from "@netlify/blobs";
-import { updateIndex } from "./lib/submissions-index.mjs";
+import { clearIndexSnapshot } from "./lib/submissions-index.mjs";
 
 export default async (req) => {
   const url = new URL(req.url);
@@ -10,8 +10,16 @@ export default async (req) => {
   }
 
   const queueStore = getStore("deal-queue");
-  // Intentional clear-all, CAS-written (see clear-submissions).
-  await updateIndex(queueStore, () => [], { key: 'queue' });
+  // Snapshot-scoped clear (Round 6): subtract only the entries present in
+  // the snapshot; entries queued concurrently survive. Errors (including
+  // conditional-write unavailability) surface instead of blind-overwriting.
+  try {
+    await clearIndexSnapshot(queueStore, { key: 'queue' });
+  } catch (e) {
+    return new Response(JSON.stringify({ error: e.message }), {
+      status: 500, headers: { 'Content-Type': 'application/json' }
+    });
+  }
 
   return new Response(JSON.stringify({ success: true, message: 'Queue cleared' }), {
     status: 200, headers: { 'Content-Type': 'application/json' }

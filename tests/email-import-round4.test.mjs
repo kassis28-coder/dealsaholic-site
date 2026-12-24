@@ -58,6 +58,7 @@ async function loadModule(file, mocks, extra = {}) {
     .replace("import { timingSafeEqual } from 'node:crypto';", "const { timingSafeEqual } = await import('node:crypto');")
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';",
       `const { planEmail, nextBatch, applyResults, complete } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-queue-plan.mjs')).href)});`)
+    .replace("import { updateIndex } from './lib/submissions-index.mjs';", `const { updateIndex } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/submissions-index.mjs')).href)});`)
     .replace("import { emailStoreName } from './submit-email-deal.mjs';",
       'const emailStoreName = globalThis.__r4.emailStoreName;')
     .replaceAll('console.', 'globalThis.__r4.console.');

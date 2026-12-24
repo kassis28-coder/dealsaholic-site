@@ -23,20 +23,24 @@
  *   - remove writers subtract their ids from latest,
  *   - rebuild writers prune only the ids they actually evaluated and keep
  *     ids that appeared concurrently (they never evaluated them),
- *   - clear-all writers return [] — an intentional clear still wins over a
- *     concurrent add, but only after winning the CAS on a fresh etag, so the
- *     clear is a deliberate last write rather than a stale-snapshot accident.
- * Applying the transform twice to its own output should be a no-op
- * (idempotent-ish); the no-conditional fallback below relies on that.
+ *   - clear-all writers are SNAPSHOT-SCOPED (Round 6): they subtract only
+ *     the ids/entries present in the snapshot they read (and whose records
+ *     they deleted). Ids added concurrently were never in the snapshot, so
+ *     they survive in the index and their records are never orphaned.
+ *     Returning [] unconditionally is forbidden: it erases concurrent adds.
  *
- * Fallback for stores/mocks without conditional support (no getWithMetadata,
- * no etag, or a set() that returns void and ignores the condition — the
- * legacy library behaviour): write, re-read, and verify the stored value
- * still equals what we wrote. If a concurrent writer changed it in between,
- * loop and re-apply the transform to the fresh value instead of clobbering.
- * This cannot be atomic without server-side conditions, but it converges for
- * union/subtract transforms and never blindly overwrites a value we have
- * already observed.
+ * NO NON-ATOMIC FALLBACK (Round 6): if conditional writes are unavailable
+ * (no getWithMetadata, an existing key without an etag, or a set() that
+ * returns void / ignores the condition — legacy library behaviour), this
+ * helper throws ConditionalWriteUnavailableError instead of writing
+ * blindly. Production pins @netlify/blobs ^10.7.13, which supports
+ * conditional writes, so this path should never trigger there; in a
+ * test/preview environment without conditional support the update fails
+ * loudly and the index is left untouched, rather than risking a lost
+ * update. The one exception is a transform that is already satisfied by
+ * the latest value: that needs no write at all and returns safely.
+ * Callers must surface the error (500 / job retry), never catch it and
+ * fall back to a blind setJSON.
  *
  * Read errors are NOT swallowed: treating a failed read as "empty index"
  * and writing that back is exactly the data-loss mode this helper exists to
@@ -46,6 +50,15 @@
  */
 
 const DEFAULT_ATTEMPTS = 10;
+
+export class ConditionalWriteUnavailableError extends Error {
+  constructor(key, detail) {
+    super(`Conditional write unavailable for "${key}": ${detail}. ` +
+      `Refusing to overwrite the index non-atomically; no blind write was made by this helper.`);
+    this.name = "ConditionalWriteUnavailableError";
+    this.key = key;
+  }
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -68,16 +81,16 @@ async function readJsonWithEtag(store, key) {
       type: "json",
       consistency: "strong",
     });
-    if (!result) return { exists: false, value: null, etag: null };
+    if (!result) return { exists: false, value: null, etag: null, conditional: true };
     const value =
       typeof result.data === "string" ? JSON.parse(result.data) : result.data;
-    return { exists: true, value: value ?? null, etag: result.etag || null };
+    return { exists: true, value: value ?? null, etag: result.etag || null, conditional: true };
   }
   const value = await store.get(key, { type: "json", consistency: "strong" });
   if (value === null || value === undefined) {
-    return { exists: false, value: null, etag: null };
+    return { exists: false, value: null, etag: null, conditional: false };
   }
-  return { exists: true, value, etag: null };
+  return { exists: true, value, etag: null, conditional: false };
 }
 
 async function writeJson(store, key, value, condition) {
@@ -99,21 +112,27 @@ export async function updateJson(store, key, transform, options = {}) {
   const wait = options.sleep || sleep;
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const { exists, value, etag } = await readJsonWithEtag(store, key);
+    const { exists, value, etag, conditional } = await readJsonWithEtag(store, key);
     const latest = normalize(exists ? value : null);
     const next = await transform(cloneJson(latest));
 
     // Transform already satisfied by the latest value (e.g. removing an id
     // that a concurrent writer already removed, or re-adding our own ids
-    // after a lost race): nothing to write.
-    if (exists && jsonEqual(next, latest)) return latest;
-    if (!exists && jsonEqual(next, latest)) return latest;
+    // after a lost race): nothing to write, safe even without conditions.
+    if (jsonEqual(next, latest)) return latest;
 
-    const condition = !exists
-      ? { onlyIfNew: true }
-      : etag
-        ? { onlyIfMatch: etag }
-        : null;
+    // Round 6: never write without a server-side condition. An existing
+    // key needs its etag; a missing key needs a store that proved it can
+    // report metadata (onlyIfNew on a legacy store would be ignored).
+    if (!conditional) {
+      throw new ConditionalWriteUnavailableError(key,
+        "store has no getWithMetadata/etag support (pre-v10 @netlify/blobs or mock)");
+    }
+    if (exists && !etag) {
+      throw new ConditionalWriteUnavailableError(key,
+        "existing value was read without an etag, so onlyIfMatch cannot be applied");
+    }
+    const condition = !exists ? { onlyIfNew: true } : { onlyIfMatch: etag };
 
     const result = await writeJson(store, key, next, condition);
 
@@ -122,13 +141,12 @@ export async function updateJson(store, key, transform, options = {}) {
       // Lost the race: a concurrent writer's value is stored. Loop to
       // re-read it and re-apply our delta on top of theirs.
     } else {
-      // No conditional-write support (void return / condition ignored, or
-      // no etag to condition on): verify our value survived. If a
-      // concurrent writer overwrote it, loop and re-apply the transform
-      // to the fresh value rather than blindly rewriting our snapshot.
-      const verify = await readJsonWithEtag(store, key);
-      const stored = normalize(verify.exists ? verify.value : null);
-      if (jsonEqual(stored, next)) return next;
+      // set() returned void / no modified flag: the condition was ignored
+      // (legacy library). That write was NOT atomic. Do not retry, do not
+      // verify-and-rewrite (that was the removed fallback): report the
+      // error so the caller surfaces it instead of compounding the race.
+      throw new ConditionalWriteUnavailableError(key,
+        "set() did not report { modified }, so the conditional write was not honoured");
     }
 
     if (attempt + 1 < attempts) {
@@ -159,4 +177,48 @@ export async function updateIndex(store, transform, options = {}) {
     sleep: wait,
     normalize: (value) => (Array.isArray(value) ? value : []),
   });
+}
+
+/**
+ * Snapshot-scoped clear (Round 6): subtract exactly the entries that were
+ * in `snapshot` from `latest`, one occurrence each. Entries added
+ * concurrently (not in the snapshot, or extra occurrences of a snapshot
+ * entry) are preserved, so a clear-all can never erase a concurrent add
+ * from the index and orphan its record. `identity` maps an entry to a
+ * comparable string (default: the entry itself for id arrays, JSON for
+ * queue-entry objects).
+ */
+export function subtractSnapshot(latest, snapshot, identity) {
+  const keyOf = identity || ((entry) =>
+    typeof entry === "string" ? entry : JSON.stringify(entry));
+  const remaining = new Map();
+  for (const entry of snapshot || []) {
+    const k = keyOf(entry);
+    remaining.set(k, (remaining.get(k) || 0) + 1);
+  }
+  return (latest || []).filter((entry) => {
+    const k = keyOf(entry);
+    const count = remaining.get(k) || 0;
+    if (count > 0) { remaining.set(k, count - 1); return false; }
+    return true;
+  });
+}
+
+/**
+ * Clear an index array snapshot-scoped: read the current snapshot, let the
+ * caller delete exactly those records (onSnapshot), then CAS-subtract only
+ * the snapshot entries from the latest index. Concurrent additions survive.
+ * Resolves to { snapshot, final }.
+ */
+export async function clearIndexSnapshot(store, options = {}) {
+  const { key = "index", onSnapshot, identity, attempts, sleep: wait } = options;
+  const raw = await store.get(key, { type: "json", consistency: "strong" });
+  const snapshot = Array.isArray(raw) ? raw : [];
+  if (onSnapshot) await onSnapshot(snapshot);
+  const final = await updateIndex(
+    store,
+    (latest) => subtractSnapshot(latest, snapshot, identity),
+    { key, attempts, sleep: wait },
+  );
+  return { snapshot, final };
 }

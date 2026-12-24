@@ -364,12 +364,7 @@ export default async (req, context) => {
     // Only queue if we have all required info
     if (affiliateUrl && imageUrl && title) {
       try {
-        let queue = [];
-        try {
-          queue = await queueStore.get('queue', { type: 'json' }) || [];
-        } catch(e) { queue = []; }
-
-        queue.push({
+        const queueEntry = {
           id,
           title,
           price: price || null,
@@ -380,9 +375,13 @@ export default async (req, context) => {
           promoCode: discountCode || null,
           asin,
           store: store.replace('_affiliate', ''),
-        });
-
-        await queueStore.setJSON('queue', queue);
+        };
+        // CAS append (Round 6): union into the latest queue; a concurrent
+        // queue writer/clear is never blind-overwritten, and a read error
+        // no longer resets the queue to [].
+        await updateIndex(queueStore,
+          (latest) => [...latest.filter((e) => e?.id !== id), queueEntry],
+          { key: 'queue' });
         console.log(`Added admin deal to queue: ${title}`);
       } catch(e) {
         console.error('Queue write failed:', e.message);

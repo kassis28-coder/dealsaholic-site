@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { getStore } from "@netlify/blobs";
 import sharp from "sharp";
 import { dealId, isUsableDeal } from "./instagram-plan-utils.mjs";
+import { updateJson } from "./lib/submissions-index.mjs";
 
 const QUEUE_STORE = "instagram-approved-creative-queue";
 const INDEX_KEY = "approved-index";
@@ -50,10 +51,15 @@ export default async function handler(req) {
   const blobKey = `creative-${encodeURIComponent(requestedDealId)}-${sha256.slice(0, 16)}.jpg`;
   await store.set(blobKey, jpeg, { metadata: { contentType: "image/jpeg", width: 1080, height: 1350, sha256 } });
 
-  const index = await store.get(INDEX_KEY, { type: "json" }).catch(() => null);
-  const items = Array.isArray(index?.items) ? index.items.filter((item) => item.deal_id !== requestedDealId && item.status === "approved") : [];
-  items.push({ deal_id: requestedDealId, blob_key: blobKey, sha256, bytes: jpeg.length, status: "approved", approved_at: new Date().toISOString(), style_version: "luxury-lifestyle-editorial-v1" });
-  await store.setJSON(INDEX_KEY, { updated_at: new Date().toISOString(), items });
+  // CAS index update (Round 6): merge into the latest approved-index;
+  // concurrent approvals are never blind-overwritten.
+  const entry = { deal_id: requestedDealId, blob_key: blobKey, sha256, bytes: jpeg.length, status: "approved", approved_at: new Date().toISOString(), style_version: "luxury-lifestyle-editorial-v1" };
+  await updateJson(store, INDEX_KEY, (latest) => {
+    const items = Array.isArray(latest?.items)
+      ? latest.items.filter((item) => item.deal_id !== requestedDealId && item.status === "approved")
+      : [];
+    return { updated_at: new Date().toISOString(), items: [...items, entry] };
+  });
   return Response.json({ ok: true, deal_id: requestedDealId, width: 1080, height: 1350, sha256, status: "approved" });
 }
 

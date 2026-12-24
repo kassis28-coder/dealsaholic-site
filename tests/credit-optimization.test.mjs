@@ -112,6 +112,17 @@ test('cleanup uses bounded parallel reads, preserves publishing flags and newly 
       return live;
     },
     delete: async key => { if (key === 'delete-fails') throw new Error('delete failed'); deleted.push(key); },
+    // Round 6: conditional-write (v10) mock — no non-atomic fallback.
+    getWithMetadata: async key => {
+      assert.equal(key, 'index');
+      return { data: writtenIndex ?? [...ids, 'expired', 'unreadable', 'delete-fails', 'new-import'], etag: 'etag-1' };
+    },
+    set: async (key, data, options) => {
+      assert.equal(key, 'index');
+      if (options?.onlyIfMatch !== 'etag-1') return { modified: false };
+      writtenIndex = JSON.parse(data);
+      return { modified: true, etag: 'etag-2' };
+    },
     setJSON: async (key, value) => { assert.equal(key, 'index'); writtenIndex = value; },
   };
   const { default: handler, config } = await loadFunction('cleanup-submissions', () => store);

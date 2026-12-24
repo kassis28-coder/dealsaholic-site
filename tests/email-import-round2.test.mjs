@@ -19,29 +19,47 @@ async function loadImporter() {
     .replace("import { createHash } from 'node:crypto';", "const { createHash } = await import('node:crypto');")
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';",
       `const { planEmail, nextBatch, applyResults, complete } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-queue-plan.mjs')).href)});`)
+    .replace("import { updateIndex } from './lib/submissions-index.mjs';", `const { updateIndex } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/submissions-index.mjs')).href)});`)
     .replaceAll('console.', 'globalThis.__r2Mocks.console.');
   const getStore = (name) => {
     const key = typeof name === 'string' ? name : name.name;
     if (!globalThis.__r2Mocks.stores.has(key)) globalThis.__r2Mocks.stores.set(key, new Map());
     const map = globalThis.__r2Mocks.stores.get(key);
+    // Round 6: v10 conditional-write semantics (etag + onlyIfNew/onlyIfMatch).
+    const etags = map.__etags || (map.__etags = new Map());
+    const etagOf = (id) => etags.get(id) || 'etag-0';
+    const bump = (id) => { const e = 'etag-' + (Number(etagOf(id).slice(5)) + 1); etags.set(id, e); return e; };
+    const conditionOk = (id, options) => {
+      if (options?.onlyIfNew && map.has(id)) return false;
+      if (options?.onlyIfMatch && (!map.has(id) || etagOf(id) !== options.onlyIfMatch)) return false;
+      return true;
+    };
     return {
+      async getWithMetadata(id, options) {
+        if (!map.has(id)) return null;
+        const value = map.get(id);
+        return { data: options?.type === 'json' && typeof value === 'string' ? JSON.parse(value) : structuredClone(value), etag: etagOf(id) };
+      },
       async get(id, options) {
         const value = map.get(id);
         if (value === undefined) return null;
         return options?.type === 'json' && typeof value === 'string' ? JSON.parse(value) : value;
       },
-      async set(id, value) {
+      async set(id, value, options) {
         if (key === 'submissions' && id === 'index' && globalThis.__r2Mocks.failNextIndexWrites > 0) {
           globalThis.__r2Mocks.failNextIndexWrites--; throw Error('simulated index write failure');
         }
+        if (!conditionOk(id, options)) return { modified: false };
         map.set(id, value);
         if (key === 'submissions' && id === 'index' && globalThis.__r2Mocks.onIndexWrite) globalThis.__r2Mocks.onIndexWrite(map);
+        return { modified: true, etag: bump(id) };
       },
       async setJSON(id, value) {
         if (key === 'email-import-receipts' && globalThis.__r2Mocks.failNextReceiptWrite) {
           globalThis.__r2Mocks.failNextReceiptWrite = false; throw Error('simulated receipt write failure');
         }
         map.set(id, structuredClone(value));
+        return { modified: true, etag: bump(id) };
       },
       async delete(id) { map.delete(id); },
     };
@@ -137,14 +155,29 @@ test('concurrent invocations for one job do not double-process; index merge surv
   assert.equal(new Set(index).size, index.length, 'index must not contain duplicate ids');
   assert.equal(index.length, 60);
 
-  // Concurrent writer overwrites the index right after our write, dropping
-  // our ids and adding its own: merge must retry and union both.
-  let clobbered = false;
-  mocks.onIndexWrite = (map) => {
-    if (!clobbered) { clobbered = true; map.set('index', JSON.stringify(['concurrent-writer-id'])); }
+  // Round 6: a concurrent CAS writer lands between our read and write.
+  // Our conditional write must lose (modified:false), retry on the fresh
+  // etag, and union both ids — never blind-overwrite.
+  const base = mocks.getStore('submissions');
+  let raced = false;
+  const racingStore = {
+    get: (...a) => base.get(...a),
+    getWithMetadata: (...a) => base.getWithMetadata(...a),
+    setJSON: (...a) => base.setJSON(...a),
+    delete: (...a) => base.delete(...a),
+    set: async (id, value, options) => {
+      if (id === 'index' && !raced) {
+        raced = true;
+        const current = await base.getWithMetadata('index', { type: 'json' });
+        await base.set('index',
+          JSON.stringify(['concurrent-writer-id', ...current.data]),
+          { onlyIfMatch: current.etag });
+      }
+      return base.set(id, value, options);
+    },
   };
-  await importer.mergeSubmissionsIndex(mocks.getStore('submissions'), ['our-new-id']);
-  mocks.onIndexWrite = null;
+  await importer.mergeSubmissionsIndex(racingStore, ['our-new-id']);
+  assert.ok(raced);
   const merged = await mocks.getStore('submissions').get('index', { type: 'json' });
   assert.ok(merged.includes('our-new-id'));
   assert.ok(merged.includes('concurrent-writer-id'));
