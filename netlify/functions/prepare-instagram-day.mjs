@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateJson } from "./lib/submissions-index.mjs";
 import { renderInstagramCard } from "./instagram-card-renderer.mjs";
 import { fetchPublishedInstagramDealIds } from "./instagram-dedupe.mjs";
 import {
@@ -135,11 +136,18 @@ export async function prepareInstagramBatch(req, { batch = "noon" } = {}) {
   await planStore.setJSON(planKey, plan);
   const used = new Set(Object.values(slots).map((slot) => slot.deal_id));
   if (Array.isArray(approvalIndex?.items)) {
-    approvalIndex.items = approvalIndex.items.map((item) => used.has(String(item.deal_id))
-      ? { ...item, status: "reserved", plan_date: targetDate, reserved_at: createdAt }
-      : item);
-    approvalIndex.updated_at = createdAt;
-    await approvalStore.setJSON("approved-index", approvalIndex);
+    // CAS: mark our slots reserved in the LATEST approved-index so a
+    // concurrent approval/reservation is not overwritten by our snapshot.
+    await updateJson(approvalStore, "approved-index", (latest) => {
+      const base = Array.isArray(latest?.items) ? latest : approvalIndex;
+      return {
+        ...base,
+        items: base.items.map((item) => used.has(String(item.deal_id))
+          ? { ...item, status: "reserved", plan_date: targetDate, reserved_at: createdAt }
+          : item),
+        updated_at: createdAt,
+      };
+    });
   }
   console.log("[prepare-instagram-day]", JSON.stringify({ date: targetDate, batch, validated: batchHours.length, totalSlots: Object.keys(slots).length, failedCreativeCount: failures.length }));
   return Response.json({ ok: true, date: targetDate, batch, status: plan.status, slots: batchHours, creatives_validated: batchHours.length, total_slots: Object.keys(slots).length, failed_creatives: failures.length });

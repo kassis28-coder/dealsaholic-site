@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 const CLIENT_ID = process.env.PAYPAL_CLIENT_ID;
 const CLIENT_SECRET = process.env.PAYPAL_CLIENT_SECRET;
@@ -197,13 +198,9 @@ export default async (req) => {
     const store = getStore("submissions");
     await store.setJSON(submissionId, record);
 
-    let index = [];
-    try {
-      const existingIndex = await store.get("index", { type: "json" });
-      if (Array.isArray(existingIndex)) index = existingIndex;
-    } catch {}
-    index.push(submissionId);
-    await store.setJSON("index", index);
+    // CAS append: union our id into the latest index (appended, as before)
+    // so concurrent adds are not lost.
+    await updateIndex(store, (latest) => [...latest.filter((x) => x !== submissionId), submissionId]);
 
     if (pkg.posts > 1 && submission.sellerEmail) {
       await sendTokenEmail(

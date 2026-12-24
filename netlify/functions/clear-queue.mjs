@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 export default async (req) => {
   const url = new URL(req.url);
@@ -9,7 +10,8 @@ export default async (req) => {
   }
 
   const queueStore = getStore("deal-queue");
-  await queueStore.setJSON('queue', []);
+  // Intentional clear-all, CAS-written (see clear-submissions).
+  await updateIndex(queueStore, () => [], { key: 'queue' });
 
   return new Response(JSON.stringify({ success: true, message: 'Queue cleared' }), {
     status: 200, headers: { 'Content-Type': 'application/json' }

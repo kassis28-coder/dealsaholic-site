@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 // Same garbage detection as get-deals.mjs — keeps both in sync.
 const GARBAGE_TITLE_RE = /^(?:the response was|message not delivered|undelivered mail|auto.?reply|delivery status|mail delivery|failure notice|returned mail|amazon deal|no title|untitled)\b/i;
@@ -59,12 +60,17 @@ export default async (req, context) => {
     await Promise.all(uniqueIds.slice(offset, offset + 50).map(processRecord));
   }
 
-  // Re-read before writing so imports appended during this scan are retained.
-  // If this read fails, do not overwrite the live index with the old snapshot.
+  // CAS subtract: remove only the ids this scan evaluated as garbage /
+  // expired from the LATEST index, so imports appended during the scan are
+  // retained and a concurrent writer is never overwritten with our snapshot.
   const removed = new Set(removedIds);
-  const currentIndex = await store.get('index', { type: 'json' });
-  const keepIds = (Array.isArray(currentIndex) ? currentIndex : index).filter(id => !removed.has(id));
-  if (removed.size) await store.setJSON('index', keepIds);
+  let keepIds;
+  if (removed.size) {
+    keepIds = await updateIndex(store, (latest) => latest.filter(id => !removed.has(id)));
+  } else {
+    const currentIndex = await store.get('index', { type: 'json' });
+    keepIds = Array.isArray(currentIndex) ? currentIndex : index;
+  }
 
   return new Response(JSON.stringify({
     success: true,

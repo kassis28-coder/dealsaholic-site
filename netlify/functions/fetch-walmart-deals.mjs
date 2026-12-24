@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 const ACCOUNT_SID = process.env.IMPACT_ACCOUNT_SID;
 const AUTH_TOKEN = process.env.IMPACT_AUTH_TOKEN;
@@ -348,11 +349,8 @@ async function saveDeals(deals) {
   const { blobs } = await store.list();
   const existingKeys = new Set(blobs.map((b) => b.key));
   const now = Date.now();
-  let index = [];
-  try {
-    const idxData = await store.get("index", { type: "json" });
-    if (Array.isArray(idxData)) index = idxData;
-  } catch {}
+  const expiredIds = new Set();
+  const addedIds = [];
   for (const blob of blobs) {
     if (!blob.key.startsWith("walmart-")) continue;
     try {
@@ -362,7 +360,7 @@ async function saveDeals(deals) {
       if (deal.expiresOn && new Date(deal.expiresOn).getTime() < now) {
         await store.delete(blob.key);
         existingKeys.delete(blob.key);
-        index = index.filter((i) => i !== blob.key);
+        expiredIds.add(blob.key);
       } else if (
         deal.status === "approved" &&
         !hasUsableImage(deal.image || deal.photoUrl || deal.imageUrl)
@@ -379,10 +377,17 @@ async function saveDeals(deals) {
   for (const deal of deals) {
     if (existingKeys.has(deal.id)) continue;
     await store.set(deal.id, JSON.stringify(deal));
-    if (!index.includes(deal.id)) index.unshift(deal.id);
+    if (!addedIds.includes(deal.id)) addedIds.push(deal.id);
     added++;
   }
-  await store.setJSON("index", index);
+  // CAS merge into the latest index: prune only the expired Walmart ids
+  // evaluated above and union the new deals newest-first (the old code
+  // unshifted each onto its snapshot). Ids added concurrently — never
+  // evaluated here — are kept, and concurrent removals are not undone.
+  await updateIndex(store, (latest) => {
+    const kept = latest.filter((id) => !expiredIds.has(id) && !addedIds.includes(id));
+    return [...[...addedIds].reverse(), ...kept];
+  });
   return { added, total: deals.length };
 }
 

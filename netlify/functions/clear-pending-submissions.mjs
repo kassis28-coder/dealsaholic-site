@@ -1,4 +1,5 @@
 import { getStore } from '@netlify/blobs';
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 export default async (req) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
@@ -27,7 +28,9 @@ export default async (req) => {
         }
       }));
     }
-    await store.setJSON('index', index.filter(id => !removed.has(id)));
+    // CAS subtract only the pending/missing ids evaluated above; deals
+    // added concurrently (never evaluated) stay indexed.
+    await updateIndex(store, (latest) => latest.filter(id => !removed.has(id)));
     return Response.json({ deleted: removed.size, failed: failures.length, failures: failures.slice(0, 10) });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });

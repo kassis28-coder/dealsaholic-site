@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 export default async (req, context) => {
   if (req.method !== "POST") {
@@ -22,13 +23,9 @@ export default async (req, context) => {
     // Delete the record
     await store.delete(submissionId);
 
-    // Update index
-    let index = [];
-    try {
-      index = await store.get("index", { type: "json" }) || [];
-    } catch (e) { index = []; }
-    index = index.filter(id => id !== submissionId);
-    await store.setJSON("index", index);
+    // Update index (CAS subtract from the latest index, so concurrent
+    // adds survive this delete)
+    await updateIndex(store, (latest) => latest.filter(id => id !== submissionId));
     await getStore("public-deals-cache").delete("latest-deduped-v6").catch(() => {});
 
     return new Response(JSON.stringify({ success: true }), {

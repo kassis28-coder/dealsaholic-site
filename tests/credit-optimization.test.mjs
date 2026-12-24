@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import { updateIndex } from '../netlify/functions/lib/submissions-index.mjs';
 
 // Inject in-memory storage only; these tests never call live publishers or stores.
 let moduleId = 0;
@@ -8,9 +9,13 @@ async function loadFunction(name, getStore) {
   const key = `creditTestStore${++moduleId}`;
   globalThis[key] = getStore;
   const source = (await fs.readFile(new URL(`../netlify/functions/${name}.mjs`, import.meta.url), 'utf8'))
-    .replace('import { getStore } from "@netlify/blobs";', `const getStore = globalThis.${key};`);
+    .replace('import { getStore } from "@netlify/blobs";', `const getStore = globalThis.${key};`)
+    // cleanup-submissions imports the CAS index helper; a data: URL cannot
+    // resolve the relative specifier, so inject the real helper the same way.
+    .replace('import { updateIndex } from "./lib/submissions-index.mjs";', `const updateIndex = globalThis.${key}UpdateIndex;`);
+  globalThis[`${key}UpdateIndex`] = updateIndex;
   try { return await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`); }
-  finally { delete globalThis[key]; }
+  finally { delete globalThis[key]; delete globalThis[`${key}UpdateIndex`]; }
 }
 
 const request = () => new Request('https://example.test/api/deals');
@@ -98,7 +103,7 @@ test('cleanup uses bounded parallel reads, preserves publishing flags and newly 
   const ids = Array.from({ length: 120 }, (_, i) => `live-${i}`);
   const store = {
     get: async key => {
-      if (key === 'index') return ++indexReads === 1 ? [...ids, 'expired', 'unreadable', 'delete-fails'] : [...ids, 'expired', 'unreadable', 'delete-fails', 'new-import'];
+      if (key === 'index') return writtenIndex ?? (++indexReads === 1 ? [...ids, 'expired', 'unreadable', 'delete-fails'] : [...ids, 'expired', 'unreadable', 'delete-fails', 'new-import']);
       active++; maxActive = Math.max(maxActive, active);
       await new Promise(resolve => setImmediate(resolve));
       active--;

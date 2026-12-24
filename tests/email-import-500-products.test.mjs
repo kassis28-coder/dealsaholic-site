@@ -209,6 +209,8 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
   assert.equal(receipt.state,'completed');
   assert.equal(receipt.completionVerified,true);
   assert.equal(receipt.summary.saved,500);
+  // Round 5: simulate the scheduled continuation becoming due (poll backoff).
+  const active2=JSON.parse(scriptProps.EMAIL_IMPORT_ACTIVE_JOB); active2.nextPollAt=0; scriptProps.EMAIL_IMPORT_ACTIVE_JOB=JSON.stringify(active2);
   context.processUnreadDealEmails();
   assert.equal(message.read,true);
   assert.equal(scriptProps.EMAIL_IMPORT_ACTIVE_JOB,undefined);
@@ -216,5 +218,6 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
   assert.equal(mocks.fetchCalls.length,500);
   assert.equal(calls.filter(url=>url.includes('submit-email-deal-background')).length,1);
   assert.equal(calls.filter(url=>url.includes('email-import-intake')).length,1);
-  assert.equal(calls.filter(url=>url.includes('email-import-status')).length,2);
+  // Round 5: new-job status call skipped; only the final verification poll remains.
+  assert.equal(calls.filter(url=>url.includes('email-import-status')).length,1);
 });

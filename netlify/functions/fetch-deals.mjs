@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 const CLIENT_ID = process.env.AMAZON_CLIENT_ID;
 const CLIENT_SECRET = process.env.AMAZON_CLIENT_SECRET;
@@ -276,10 +277,7 @@ async function queueMissingImageDeals(deals) {
   if (!deals.length) return;
 
   const store = getStore("submissions");
-  const index = await store
-    .get("index", { type: "json" })
-    .catch(() => []);
-  const nextIndex = Array.isArray(index) ? index : [];
+  const queuedIds = [];
 
   for (const deal of deals) {
     const id = `amazon-missing-image-${deal.asin}`;
@@ -317,10 +315,19 @@ async function queueMissingImageDeals(deals) {
       ).toISOString(),
     });
 
-    if (!nextIndex.includes(id)) nextIndex.unshift(id);
+    if (!queuedIds.includes(id)) queuedIds.push(id);
   }
 
-  await store.setJSON("index", nextIndex);
+  if (queuedIds.length) {
+    // CAS union into the latest index, newest first (the old code unshifted
+    // each id onto its snapshot, so the last queued deal ended up first).
+    // Ids already indexed keep their position; ids added or removed
+    // concurrently are respected instead of overwritten by our snapshot.
+    await updateIndex(store, (latest) => [
+      ...[...queuedIds].reverse().filter((id) => !latest.includes(id)),
+      ...latest,
+    ]);
+  }
 }
 
 async function fetchAndStoreDeals() {

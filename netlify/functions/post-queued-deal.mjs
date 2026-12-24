@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 async function sha256hex(data) {
   const hashBuffer = await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data);
@@ -314,10 +315,7 @@ const retiredHandler = async (req, context) => {
 
     await submissionsStore.setJSON(deal.id, submission);
 
-    let index = [];
-    try { index = await submissionsStore.get('index', { type: 'json' }) || []; } catch (e) { index = []; }
-    index.unshift(deal.id);
-    await submissionsStore.setJSON('index', index);
+    await updateIndex(submissionsStore, (latest) => [deal.id, ...latest.filter((id) => id !== deal.id)]);
   }
 
   await queueStore.setJSON('queue', queue);

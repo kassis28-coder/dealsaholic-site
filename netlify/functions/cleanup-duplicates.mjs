@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex, updateJson } from "./lib/submissions-index.mjs";
 
 /**
  * cleanup-duplicates.mjs
@@ -141,20 +142,39 @@ export default async (req) => {
 
   survivors.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   const newIndex = survivors.map(d => d.id);
+  const evaluatedIds = new Set(index);
 
-  await submissionsStore.setJSON('index', newIndex);
-  await submissionsStore.setJSON('asin-index', asinIndex);
-  await submissionsStore.setJSON('url-index', urlIndex);
+  // CAS rebuild: prune only ids this run evaluated (duplicates and ids with
+  // no loadable record). Ids added concurrently were never evaluated, so
+  // they stay (newest first, ahead of the re-sorted survivors); survivors a
+  // concurrent writer already removed are not resurrected.
+  const finalIndex = await updateIndex(submissionsStore, (latest) => {
+    const latestIds = new Set(latest);
+    const concurrentIds = latest.filter(id => !evaluatedIds.has(id));
+    return [...concurrentIds, ...newIndex.filter(id => latestIds.has(id))];
+  });
+  // asin/url indexes: overlay the rebuilt entries on the latest object,
+  // dropping entries that pointed at deleted duplicates, so concurrent
+  // entries survive instead of being blind-overwritten.
+  const mergeLookup = (rebuilt) => (latest) => ({
+    ...Object.fromEntries(
+      Object.entries(latest && typeof latest === 'object' ? latest : {})
+        .filter(([, id]) => !toDelete.has(id)),
+    ),
+    ...rebuilt,
+  });
+  const finalAsinIndex = await updateJson(submissionsStore, 'asin-index', mergeLookup(asinIndex));
+  const finalUrlIndex = await updateJson(submissionsStore, 'url-index', mergeLookup(urlIndex));
 
-  console.log(`[cleanup-duplicates] Done. Removed: ${toDelete.size}, Remaining: ${newIndex.length}`);
+  console.log(`[cleanup-duplicates] Done. Removed: ${toDelete.size}, Remaining: ${finalIndex.length}`);
 
   return new Response(JSON.stringify({
     success: true,
     originalCount: allDeals.length,
     removed: toDelete.size,
     deleteErrors,
-    remaining: newIndex.length,
-    asinIndexSize: Object.keys(asinIndex).length,
-    urlIndexSize: Object.keys(urlIndex).length,
+    remaining: finalIndex.length,
+    asinIndexSize: Object.keys(finalAsinIndex).length,
+    urlIndexSize: Object.keys(finalUrlIndex).length,
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };

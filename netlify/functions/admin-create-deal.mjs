@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 const CLIENT_ID = process.env.AMAZON_CLIENT_ID;
 const CLIENT_SECRET = process.env.AMAZON_CLIENT_SECRET;
@@ -354,13 +355,9 @@ export default async (req, context) => {
 
     await blobStore.setJSON(id, submission);
 
-    // Update index
-    let index = [];
-    try {
-      index = await blobStore.get("index", { type: "json" }) || [];
-    } catch (e) { index = []; }
-    index.unshift(id);
-    await blobStore.setJSON("index", index);
+    // Update index (CAS: union our id into the latest index, newest first,
+    // so a concurrent writer's ids are never overwritten)
+    await updateIndex(blobStore, (latest) => [id, ...latest.filter((x) => x !== id)]);
     await getStore("public-deals-cache").delete("latest-deduped-v6").catch(() => {});
 
     // ✅ NEW: Add to queue for Telegram/Facebook posting

@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { updateIndex } from "./lib/submissions-index.mjs";
 
 export default async (req) => {
   const url = new URL(req.url);
@@ -22,8 +23,10 @@ export default async (req) => {
       try { await store.delete(id); } catch (e) {}
     }
 
-    // Clear index
-    await store.setJSON('index', []);
+    // Clear index. Intentional clear-all: the empty index wins over a
+    // concurrent add, but the write is still CAS (retries on a fresh etag)
+    // so the clear is a deliberate last write, not a stale-snapshot race.
+    await updateIndex(store, () => []);
 
     return new Response(JSON.stringify({ 
       success: true, 

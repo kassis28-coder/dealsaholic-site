@@ -298,7 +298,8 @@ test('discovery targets unread, paginates, and finds new unread mail in processe
   const ctx = gsEnv({ properties: { EMAIL_PROCESSOR_ENABLED: 'true' }, threads });
   ctx.processUnreadDealEmails();
   assert.ok(ctx.__searches[0].q.includes('is:unread'), ctx.__searches[0].q);
-  assert.deepEqual(ctx.__searches.map(s => s.start), [0, 50]);
+  // Round 5: paging is queue-capacity aware (40) to bound Apps Script quota/credits.
+  assert.deepEqual(ctx.__searches.map(s => s.start), [0, 40]);
   const queued = JSON.parse(ctx.__data.EMAIL_IMPORT_QUEUED || '[]');
   assert.deepEqual(queued.map(q => q.id), ['new-in-processed']);
 });
@@ -320,7 +321,9 @@ test('backfill includes previously processed/labeled mail, stays read-only until
   assert.equal(queuedResult.added, 1);
   assert.equal(msg.read, undefined, 'backfill queueing must not mark mail read');
   assert.equal(thread.removed, undefined, 'backfill must not remove processed labels');
-  // Re-running queue does not double-queue.
+  // Round 5: confirmation auto-clears after use; re-confirm, re-run does not double-queue.
+  assert.equal(ctx.__data.EMAIL_BACKFILL_CONFIRM, undefined);
+  ctx.__data.EMAIL_BACKFILL_CONFIRM = 'RECOVER';
   assert.equal(ctx.recoverMissedDealsQueue(45).added, 0);
 });
 
