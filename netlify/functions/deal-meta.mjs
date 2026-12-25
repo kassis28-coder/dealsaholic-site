@@ -111,6 +111,14 @@ export default async (req) => {
 <meta name="twitter:description" content="${esc(description)}">
 <meta name="twitter:image" content="${esc(previewImage)}">
 ${productSchema ? `<script type="application/ld+json">${JSON.stringify(productSchema).replace(/</g, '\\u003c')}</script>` : ''}
+<!-- Google tag: same property as homepage -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-2ZX6TR29MS"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){window.dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-2ZX6TR29MS');
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -185,6 +193,18 @@ ${productSchema ? `<script type="application/ld+json">${JSON.stringify(productSc
   const ctaBtn = document.getElementById('deal-cta');
   ctaBtn.addEventListener('click', async function () {
     if (!affiliateUrl) return;
+    // Measure the explicit retailer CTA before any JoyLink redirect.
+    // Never delay navigation or send a coupon code, destination token or user data.
+    try {
+      if (typeof window.gtag === 'function') {
+        window.gtag('event', 'affiliate_click', {
+          retailer: ['amazon', 'walmart', 'target', 'temu'].includes(store) ? store : 'other',
+          deal_id: /^[A-Za-z0-9_-]{1,80}$/.test(dealId) ? dealId : '',
+          transport_type: 'beacon'
+        });
+      }
+    } catch { /* Analytics must never interrupt shopping. */ }
+
 
     if (store === 'walmart') {
       window.location.href = affiliateUrl;
