@@ -15,6 +15,7 @@ async function loadImporter() {
   const source = await readFile(SOURCE, 'utf8');
   globalThis.__r2Mocks = { stores: new Map(), fetchCalls: [], failNextIndexWrites: 0, failNextReceiptWrite: false, onIndexWrite: null, console: { log() {}, warn() {} } };
   const transformed = source
+    .replace("import { isProductImageUrl, resolveEmailImage } from './lib/email-image-fallback.mjs';", `const { isProductImageUrl, resolveEmailImage } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-image-fallback.mjs')).href)});`)
     .replace('import { getStore } from "@netlify/blobs";', 'const getStore = globalThis.__r2Mocks.getStore;')
     .replace("import { createHash } from 'node:crypto';", "const { createHash } = await import('node:crypto');")
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';",
@@ -334,3 +335,4 @@ test('backfill skips offers already known (dedupe) even in processed mail', () =
   assert.equal(report.recoverable, 0);
   assert.equal(ctx.recoverMissedDealsQueue(45).added, 0);
 });
+
