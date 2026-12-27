@@ -52,6 +52,7 @@ function makeStores() {
 async function loadModule(file, mocks, extra = {}) {
   let source = await readFile(resolve(file), 'utf8');
   source = source
+    .replace("import { isProductImageUrl, resolveEmailImage } from './lib/email-image-fallback.mjs';", `const { isProductImageUrl, resolveEmailImage } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-image-fallback.mjs')).href)});`)
     .replace('import { getStore } from "@netlify/blobs";', 'const getStore = globalThis.__r4.getStore;')
     .replace("import { getStore } from '@netlify/blobs';", 'const getStore = globalThis.__r4.getStore;')
     .replace("import { createHash } from 'node:crypto';", "const { createHash } = await import('node:crypto');")
@@ -62,7 +63,7 @@ async function loadModule(file, mocks, extra = {}) {
       'const emailStoreName = globalThis.__r4.emailStoreName;')
     .replaceAll('console.', 'globalThis.__r4.console.');
   globalThis.__r4 = { ...mocks, console: { log() {}, warn() {} }, ...extra };
-  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${Math.random()}`);
+  return import(`data:text/javascript;base64,${Buffer.from(source + (typeof extra === 'string' ? extra : '')).toString('base64')}#${Math.random()}`);
 }
 
 function products(n, padKb = 0) {
@@ -178,4 +179,26 @@ test('missing/embedded images: parser leaves image empty, never borrows neighbou
   assert.match(byAsin.get('B0AAAAAAA4').imageUrl || '', /four\.jpg/);
   assert.equal(byAsin.get('B0AAAAAAA2').discountCode, 'BETA0002');
   assert.equal(byAsin.get('B0AAAAAAA3').discountCode, 'GAMMA003');
+});
+
+
+test('same-ASIN saved image rescues a new offer when Amazon is unavailable', async () => {
+  const mocks = makeStores();
+  const importer = await loadModule('netlify/functions/submit-email-deal.mjs', mocks,
+    '\nexport { saveDraft, loadExistingDedupKeys };');
+  const store = mocks.getStore('submissions');
+  const asin = 'B0HKWR39D9';
+  const image = 'https://m.media-amazon.com/images/I/81iX+5sa7vL._SL1000_.jpg';
+  await store.set('old', JSON.stringify({asin, image, productUrl:'https://www.amazon.com/dp/'+asin, discountCode:'OLD123'}));
+  const cache = {};
+  await importer.loadExistingDedupKeys(store, ['old'], cache, new Set([asin]));
+  assert.equal(cache[asin], image);
+  const previous = globalThis.fetch;
+  globalThis.fetch = async () => new Response('Unavailable', {status:503});
+  try {
+    const record = await importer.saveDraft({asin, amazonUrl:'https://www.amazon.com/dp/'+asin,
+      productName:'Cotton Dress', discountCode:'NEW123', imageUrl:'https://www.amazon.com/dp/'+asin},
+      store, [], [], [], new Set(), cache);
+    assert.ok(record.image.startsWith('https://m.media-amazon.com/images/I/'));
+  } finally { globalThis.fetch = previous; }
 });
