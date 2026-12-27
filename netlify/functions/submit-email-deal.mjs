@@ -1,3 +1,4 @@
+import { isProductImageUrl, resolveEmailImage } from './lib/email-image-fallback.mjs';
 import { getStore } from "@netlify/blobs";
 import { createHash } from 'node:crypto';
 import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';
@@ -914,7 +915,7 @@ export function validateDraft(draft, i) {
 // PHASE 3 â Save each validated draft (with Amazon enrichment)
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
-async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
+async function saveDraft(draft, store, indexArr, ids, deals, existingKeys, imageByAsin = {}) {
   const dedupKeys = getDedupKeys(draft);
   if (hasAnyDedupKey(dedupKeys, existingKeys)) {
     console.log(`[Phase 3] Duplicate skipped: ${[...dedupKeys].join(', ')}`);
@@ -968,7 +969,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   // Prefer Amazon's canonical product-page image when available. Unlike a
   // proximity match in an email containing many products, this image is tied
   // to the same page and ASIN as meta.title.
-  if (meta.image) {
+  if (isProductImageUrl(meta.image)) {
     imageUrl = meta.image;
     imageVerified = true;
   }
@@ -988,6 +989,11 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   if (!imageUrl && draft.asin) {
     imageUrl = await fetchPromoAsinImage(draft.asin);
     imageVerified = Boolean(imageUrl);
+  }
+  if (!isProductImageUrl(imageUrl)) imageUrl = null;
+  if (!imageUrl && draft.asin) {
+    const cached = imageByAsin[String(draft.asin).toUpperCase()];
+    imageUrl = isProductImageUrl(cached) ? cached : await resolveEmailImage(draft.asin);
   }
   // Normalize Amazon email thumbnails for every email deal. This does not
   // affect manually uploaded images or any non-Amazon URL.
@@ -1055,7 +1061,7 @@ async function saveDraft(draft, store, indexArr, ids, deals, existingKeys) {
   return record;
 }
 
-async function loadExistingDedupKeys(store, indexArr) {
+async function loadExistingDedupKeys(store, indexArr, imageByAsin = {}, wantedAsins = null) {
   const keys = new Set();
   const batchSize = 250;
 
@@ -1066,6 +1072,10 @@ async function loadExistingDedupKeys(store, indexArr) {
       catch { return null; }
     }));
     for (const record of records) {
+      const asin = String(record?.asin || '').toUpperCase();
+      if (/^[A-Z0-9]{10}$/.test(asin) && (!wantedAsins || wantedAsins.has(asin)) && isProductImageUrl(record?.image) && !imageByAsin[asin]) {
+        imageByAsin[asin] = record.image;
+      }
       if (record?.productUrl || record?.asin) {
         for (const key of getDedupKeys(record)) keys.add(key);
       }
@@ -1270,10 +1280,12 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
       const index=await submissions.get('index',{type:'json'}).catch(()=>null);
       const indexArr=Array.isArray(index)?index:[];
       // Scan the submissions index once for this job. Later batches use this saved key snapshot.
-      const knownKeys=await loadExistingDedupKeys(submissions,indexArr);
+      const imageByAsin = {};
+      const wantedAsins = new Set(validDrafts.map(d => String(d.asin || '').toUpperCase()));
+      const knownKeys=await loadExistingDedupKeys(submissions,indexArr,imageByAsin,wantedAsins);
       const queue=planEmail(validDrafts,[...knownKeys],draft=>[...getDedupKeys(draft)]);
       queue.total=validDrafts.length;
-      job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],savedIds:[],batch:0,leaseUntil:null};
+      job={version:1,jobId,state:'queued',createdAt:new Date(now).toISOString(),extracted:drafts.length,urlsFound,rejected:rejectedDrafts.length,rejectedDrafts,queue,knownKeys:[...knownKeys],imageByAsin,savedIds:[],batch:0,leaseUntil:null};
       await jobs.setJSON('job-'+jobId,job);
       await jobs.delete('payload-'+jobId).catch(()=>{});
     }
@@ -1304,7 +1316,7 @@ export async function processEmailImportBatch(request,jobId,{now=Date.now(),lock
           results.push({index,state:'duplicate'});
           continue;
         }
-        const record=await saveDraft(item.draft,submissions,indexArr,ids,deals,knownKeys);
+        const record=await saveDraft(item.draft,submissions,indexArr,ids,deals,knownKeys,job.imageByAsin || {});
         if(!record)results.push({index,state:'blocked'});
         else results.push({index,state:record.status==='approved'?'approved':'pending-review'});
       }catch(error){
@@ -1390,7 +1402,8 @@ export default async (req) => {
       const existing = await store.get('index', { type: 'json' });
       if (Array.isArray(existing)) indexArr = existing;
     } catch { /* no index yet */ }
-    const existingKeys = await loadExistingDedupKeys(store, indexArr);
+    const imageByAsin = {};
+    const existingKeys = await loadExistingDedupKeys(store, indexArr, imageByAsin, new Set(validDrafts.map(d => String(d.asin || '').toUpperCase())));
     console.log(`[Phase 3] Existing deal keys: ${existingKeys.size}`);
 
     const ids = [], deals = [], savedRecords = [];
@@ -1403,7 +1416,7 @@ export default async (req) => {
       const records = await Promise.all(group.map(async (draft) => {
         try {
           if (hasAnyDedupKey(getDedupKeys(draft), existingKeys)) { duplicates++; return null; }
-          const record = await saveDraft(draft, store, indexArr, ids, deals, existingKeys);
+          const record = await saveDraft(draft, store, indexArr, ids, deals, existingKeys, imageByAsin);
           if (!record) blocked++;
           return record;
         }
@@ -1444,3 +1457,4 @@ export default async (req) => {
 };
 
 export const config = { path: '/api/submit-email-deal' };
+
