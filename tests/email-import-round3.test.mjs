@@ -56,6 +56,7 @@ async function loadModule(file, mocks, extra = '') {
   const ns = '__r3_' + (++loadSeq);
   let source = await readFile(resolve(file), 'utf8');
   source = source
+    .replace("import { isProductImageUrl, resolveEmailImage } from './lib/email-image-fallback.mjs';", `const { isProductImageUrl, resolveEmailImage } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-image-fallback.mjs')).href)});`)
     .replace(/import \{ getStore \} from ["']@netlify\/blobs["'];/, `const getStore = globalThis.${ns}.getStore;`)
     .replace("import { createHash } from 'node:crypto';", "const { createHash } = await import('node:crypto');")
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';",
@@ -198,3 +199,4 @@ test('Admin workflow compatibility: email-import record lists and reviews unchan
   assert.equal((await submissions.get(index[0], { type: 'json' })).status, 'rejected');
   delete process.env.ADMIN_PASSWORD;
 });
+
