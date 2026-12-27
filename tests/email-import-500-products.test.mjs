@@ -11,6 +11,7 @@ async function loadImporter() {
   const source = await readFile(SOURCE, 'utf8');
   globalThis.__emailImportMocks = { stores: new Map(), fetchCalls: [], failOnce: new Set(), failNextSubmissionWrite: false, failNextJobWrite: false, failNextReceiptWrite: false, failNextIndexWrite: false, failNextIndexWrites: 0, onIndexWrite: null, oldRecordReads: 0, console: { log(){}, warn(){} } };
   const transformed = source
+    .replace("import { isProductImageUrl, resolveEmailImage } from './lib/email-image-fallback.mjs';", `const { isProductImageUrl, resolveEmailImage } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-image-fallback.mjs')).href)});`)
     .replace('import { getStore } from "@netlify/blobs";', `const getStore = globalThis.__emailImportMocks.getStore;`)
     .replace("import { createHash } from 'node:crypto';", `const { createHash } = await import('node:crypto');`)
     .replace("import { planEmail, nextBatch, applyResults, complete } from './lib/email-queue-plan.mjs';", `const { planEmail, nextBatch, applyResults, complete } = await import(${JSON.stringify(pathToFileURL(resolve('netlify/functions/lib/email-queue-plan.mjs')).href)});`)
@@ -218,3 +219,4 @@ test('Apps Script email intake sends one full 500-product email and marks it rea
   assert.equal(calls.filter(url=>url.includes('email-import-intake')).length,1);
   assert.equal(calls.filter(url=>url.includes('email-import-status')).length,2);
 });
+
