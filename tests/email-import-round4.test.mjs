@@ -202,3 +202,25 @@ test('same-ASIN saved image rescues a new offer when Amazon is unavailable', asy
     assert.ok(record.image.startsWith('https://m.media-amazon.com/images/I/'));
   } finally { globalThis.fetch = previous; }
 });
+
+test('missing or invalid product image is saved to Pending Review when Amazon is down', async () => {
+  const mocks = makeStores();
+  const importer = await loadModule('netlify/functions/submit-email-deal.mjs', mocks,
+    '\nexport { saveDraft };');
+  const store = mocks.getStore('submissions');
+  const previous = globalThis.fetch;
+  globalThis.fetch = async () => new Response('Unavailable', {status:503});
+  try {
+    const asin = 'B0HKWR39D9';
+    const ids = [];
+    const record = await importer.saveDraft({
+      asin, amazonUrl:'https://www.amazon.com/dp/'+asin, productName:'Cotton Dress',
+      discountCode:'NEW123', dealPrice:'10.00', imageUrl:'https://www.amazon.com/dp/'+asin
+    }, store, [], ids, [], new Set(), {});
+    assert.equal(record.status, 'pending');
+    assert.equal(record.image, null);
+    assert.match(record.reviewReason, /missing image/);
+    assert.equal(ids.length, 1);
+    assert.equal((await store.get(ids[0], {type:'json'})).status, 'pending');
+  } finally { globalThis.fetch = previous; }
+});
