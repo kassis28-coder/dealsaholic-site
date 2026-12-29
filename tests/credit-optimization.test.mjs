@@ -24,7 +24,8 @@ test('visitor reuses a 20-minute-old snapshot without scanning submissions', asy
   });
   const response = await handler(request());
   assert.equal((await response.json()).deals[0].id, 'one');
-  assert.match(response.headers.get('Netlify-CDN-Cache-Control'), /max-age=60,/);
+  assert.equal(response.headers.get('Netlify-CDN-Cache-Control'), 'no-store');
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
 });
 
 test('cached responses omit expired deals and old Amazon imports, including home view', async () => {

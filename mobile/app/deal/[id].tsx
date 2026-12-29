@@ -14,7 +14,7 @@ import { trackEvent } from '@/services/analytics';
 
 export default function DealDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { findDeal, isFavorite, toggleFavorite } = useDeals();
+  const { findDeal, isFavorite, toggleFavorite, hideDeal } = useDeals();
   const [opening, setOpening] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [reported, setReported] = useState(false);
@@ -27,30 +27,29 @@ export default function DealDetailsScreen() {
     try { await openAffiliateDeal(deal); } finally { setOpening(false); }
   };
 
-  const reportExpiredCode = () => Alert.alert(
-    'Report expired promo code?',
-    'This sends the deal to Deals-aholic for review.',
+  const reportDeal = (issueType: 'expired-code' | 'price-incorrect' | 'expired-deal') => Alert.alert(
+    'Report this deal?',
+    'The deal will be hidden while Deals-aholic reviews it.',
     [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Report', style: 'destructive', onPress: async () => {
         setReporting(true);
         try {
           const dealId = deal.id || deal.asin;
-          if (!dealId || !deal.discountCode) throw new Error('This deal cannot be reported automatically.');
+          if (!dealId) throw new Error('This deal cannot be reported automatically.');
           const source = String(deal.source || '').toLowerCase();
-          const dealSource = source === 'amazon' || (!deal.id && !!deal.asin) ? 'amazon' : 'submission';
+          const dealSource = String(deal.storeType || '').toLowerCase() === 'walmart' || ['email', 'submission', 'seller', 'admin'].includes(source) || String(dealId).startsWith('sub_') || String(dealId).startsWith('admin-') ? 'submission' : 'amazon';
           const response = await fetch('https://deals-aholic.com/api/flag-deal', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dealId, dealSource, code: deal.discountCode, productUrl: deal.url }),
+            body: JSON.stringify({ dealId, dealSource, issueType, code: deal.discountCode, productUrl: deal.url }),
           });
           const data = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(data.error || 'The report could not be sent.');
-          if (data.action === 'ignored') {
-            Alert.alert('Code still detected', 'The retailer still appears to show this promo code, so the deal was not removed.');
-          } else {
+          if (data.action === 'flagged') {
             setReported(true);
-            Alert.alert('Report received', 'The deal was sent to the Deals-aholic review queue. Thank you.');
+            hideDeal(deal);
+            Alert.alert('Report received', 'The deal was hidden for review.');
           }
         } catch (error) {
           Alert.alert('Could not send report', error instanceof Error ? error.message : 'Please try again.');
@@ -70,10 +69,16 @@ export default function DealDetailsScreen() {
     {!!deal.discountCode && <Pressable style={styles.code} onPress={async () => { await Clipboard.setStringAsync(deal.discountCode!); await trackEvent('promo_code_copy', { retailer, deal_id: String(deal.id || deal.asin || '') }); Alert.alert('Promo code copied', deal.discountCode!); }}>
       <Text style={styles.codeLabel}>PROMO CODE</Text><Text style={styles.codeValue}>{deal.discountCode}</Text><Text style={styles.codeHelp}>Tap to copy</Text>
     </Pressable>}
-    {!!deal.discountCode && <Pressable disabled={reporting || reported} style={styles.reportCode} onPress={reportExpiredCode}>
+    {!!deal.discountCode && <Pressable disabled={reporting || reported} style={styles.reportCode} onPress={() => reportDeal('expired-code')}>
       <Ionicons name={reported ? 'checkmark-circle' : 'warning-outline'} size={16} color={reported ? colors.green : colors.red} />
       <Text style={[styles.reportCodeText, reported && styles.reportedText]}>{reported ? 'Sent for review' : reporting ? 'Sending report…' : 'Report expired code'}</Text>
     </Pressable>}
+    <Pressable disabled={reporting || reported} style={styles.reportCode} onPress={() => reportDeal('price-incorrect')}>
+      <Text style={styles.reportCodeText}>Report incorrect price</Text>
+    </Pressable>
+    <Pressable disabled={reporting || reported} style={styles.reportCode} onPress={() => reportDeal('expired-deal')}>
+      <Text style={styles.reportCodeText}>Report expired deal</Text>
+    </Pressable>
     <Pressable style={styles.buy} onPress={buy} disabled={opening}><Text style={styles.buyText}>{opening ? 'Opening deal…' : `Shop at ${retailer}`}</Text></Pressable>
     <Text style={styles.commissionNotice}>Deals-aholic may earn a commission if you purchase through this link, at no additional cost to you.</Text>
     <View style={styles.secondary}>

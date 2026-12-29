@@ -11,7 +11,7 @@ function flagReasonFor(issueType) {
 
 async function flagSubmission(dealId, flagReason) {
   const store = getStore("submissions");
-  const record = await store.get(dealId, { type: "json" }).catch(() => null);
+  const record = await store.get(dealId, { type: "json", consistency: "strong" }).catch(() => null);
 
   if (!record) return false;
 
@@ -24,7 +24,7 @@ async function flagSubmission(dealId, flagReason) {
   // Seller and Walmart deals are part of the public feed too. Clear the
   // durable cache so a shopper report removes the card on the next request.
   await getStore("public-deals-cache")
-    .delete("latest-deduped-v5")
+    .delete("latest-deduped-v7")
     .catch(() => {});
 
   return true;
@@ -40,7 +40,7 @@ async function flagAmazonDeal(
   const store = getStore("deals");
 
   const data = await store
-    .get("latest", { type: "json" })
+    .get("latest", { type: "json", consistency: "strong" })
     .catch(() => null);
 
   const deals = Array.isArray(data?.deals)
@@ -136,7 +136,7 @@ async function flagAmazonDeal(
    * deal is removed on the next request.
    */
   await getStore("public-deals-cache")
-    .delete("latest-deduped-v5")
+    .delete("latest-deduped-v7")
     .catch(() => {});
 
   return true;

@@ -11,6 +11,7 @@ type DealsContextValue = {
   error: string | null;
   favorites: Set<string>;
   refresh: () => Promise<void>;
+  hideDeal: (deal: Deal) => void;
   toggleFavorite: (deal: Deal) => void;
   isFavorite: (deal: Deal) => boolean;
   findDeal: (id: string) => Deal | undefined;
@@ -64,6 +65,10 @@ export function DealsProvider({ children }: PropsWithChildren) {
     };
   }, [load]);
 
+  const hideDeal = useCallback((deal: Deal) => {
+    setDeals(current => current.filter(item => dealKey(item) !== dealKey(deal)));
+  }, []);
+
   const toggleFavorite = useCallback((deal: Deal) => {
     setFavorites((current) => {
       const next = new Set(current);
@@ -83,9 +88,10 @@ export function DealsProvider({ children }: PropsWithChildren) {
     favorites,
     refresh: () => load('manual'),
     toggleFavorite,
+    hideDeal,
     isFavorite: (deal) => favorites.has(dealKey(deal)),
     findDeal: (id) => deals.find((deal) => dealKey(deal) === id),
-  }), [deals, loading, refreshing, error, favorites, load, toggleFavorite]);
+  }), [deals, loading, refreshing, error, favorites, load, toggleFavorite, hideDeal]);
 
   return <DealsContext.Provider value={value}>{children}</DealsContext.Provider>;
 }

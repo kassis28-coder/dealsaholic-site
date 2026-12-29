@@ -9,7 +9,7 @@ let pendingPublicFeedRebuild = null;
 // Bump this whenever the rules that decide whether an approved deal is public
 // change, so the first request after deployment rebuilds instead of serving
 // the old decision from a durable cache.
-const PUBLIC_FEED_CACHE_KEY = "latest-deduped-v6";
+const PUBLIC_FEED_CACHE_KEY = "latest-deduped-v7";
 
 // Retain the rotating Amazon inventory long enough to build a complete catalog.
 const AMAZON_PUBLIC_WINDOW_MS = Number(process.env.DEALS_PUBLIC_AMAZON_WINDOW_HOURS || 168) * 60 * 60 * 1000;
@@ -20,18 +20,14 @@ const AMAZON_PUBLIC_WINDOW_MS = Number(process.env.DEALS_PUBLIC_AMAZON_WINDOW_HO
 const HOME_STORE_DEALS_PER_STORE = 35;
 const HOME_PROMO_DEALS = 35;
 
+// Reports invalidate the shared internal snapshot. Avoid caching responses
+// at the CDN or browser so the next refresh observes that invalidation.
 const RESPONSE_HEADERS = {
   "Content-Type": "application/json",
-  "Cache-Control": "public, max-age=30",
-  "Netlify-CDN-Cache-Control":
-    "public, durable, max-age=300, stale-while-revalidate=1800",
+  "Cache-Control": "no-store",
+  "Netlify-CDN-Cache-Control": "no-store",
 };
-
-const STALE_RESPONSE_HEADERS = {
-  ...RESPONSE_HEADERS,
-  "Netlify-CDN-Cache-Control":
-    "public, durable, max-age=60, stale-while-revalidate=1800",
-};
+const STALE_RESPONSE_HEADERS = RESPONSE_HEADERS;
 
 // Titles that come from email auto-replies, bounces, or failed parsing.
 const GARBAGE_TITLE_RE =
@@ -332,7 +328,7 @@ async function getApprovedSellerDeals() {
 
     const index =
       await store.get("index", {
-        type: "json",
+        type: "json", consistency: "strong",
       });
 
     if (!Array.isArray(index))
@@ -360,7 +356,7 @@ async function getApprovedSellerDeals() {
           batch.map(id =>
             store
               .get(id, {
-                type: "json",
+                type: "json", consistency: "strong",
               })
               .catch(() => null)
           )
@@ -685,7 +681,7 @@ export default async (
         .get(
           PUBLIC_FEED_CACHE_KEY,
           {
-            type: "json",
+            type: "json", consistency: "strong",
           }
         )
         .catch(() => null);
