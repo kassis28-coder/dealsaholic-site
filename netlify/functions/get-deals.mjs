@@ -621,6 +621,28 @@ export function rebuildPublicFeed(publicCache) {
   return pendingPublicFeedRebuild;
 }
 
+// Repair legacy email prices truncated to the final decimal digit. Only
+// recover when the title explicitly pairs a dollar price with a regular price
+// and the stored value matches that digit. Leave ambiguous offers untouched.
+export function repairLegacyEmailPrice(deal) {
+  if (String(deal.source || "").toLowerCase() !== "email") return deal;
+  const match = String(deal.title || "").match(
+    /\$(\d{1,4}\.\d)(?:\s*[-–~]\s*\$?\d+(?:\.\d{1,2})?)?\s*\(Reg\.?\s*\$?([\d.]+)/i
+  );
+  if (!match) return deal;
+  const intended = Number(match[1]);
+  const stored = Number(String(deal.price ?? "").replace(/[^\d.]/g, ""));
+  if (!Number.isFinite(intended) || stored !== Number(match[1].slice(-1)) || stored === intended) return deal;
+  const regular = Number(match[2]);
+  const original = Number(String(deal.originalPrice ?? "").replace(/[^\d.]/g, ""));
+  const reference = original > intended ? original : regular;
+  return {
+    ...deal,
+    price: `$${intended.toFixed(2)}`,
+    discountPercent: reference > intended ? Math.round((1 - intended / reference) * 100) : null,
+  };
+}
+
 function livePayload(payload) {
   const now = Date.now();
   const cutoff = now - AMAZON_PUBLIC_WINDOW_MS;
@@ -636,7 +658,7 @@ function livePayload(payload) {
         if (Number.isFinite(fetchedAt) && fetchedAt < cutoff) return false;
       }
       return true;
-    }),
+    }).map(repairLegacyEmailPrice),
   };
 }
 

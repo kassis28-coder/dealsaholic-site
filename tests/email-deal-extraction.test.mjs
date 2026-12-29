@@ -90,3 +90,18 @@ test('an invalid expiry or competing Amazon URL cannot produce a publishable cod
   assert.equal(drafts.length, 3);
   assert.ok(drafts.every(d => !d.discountCode && !validateDraft(d, 0).valid));
 });
+
+test('single decimal prices before regular prices retain all digits', async () => {
+  const text = `#1
+50% off Blue American Mahjong Game Set
+50% off Code: TEST1234
+$59.9(Reg. $99.99)
+https://www.amazon.com/dp/B000000016
+#2
+50% off Travel Magnetic Tiles for Kids
+50% off Code: TEST5678
+$12.5~14.99(Reg. $24.99)
+https://www.amazon.com/dp/B000000017`;
+  const { drafts } = await extractAllProducts('', text, '');
+  assert.deepEqual(drafts.map(d => Number(d.dealPrice?.replace('$', ''))), [59.9, 12.5]);
+});

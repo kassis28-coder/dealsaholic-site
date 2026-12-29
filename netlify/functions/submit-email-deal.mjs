@@ -167,7 +167,7 @@ function extractStructuredProductData(block) {
   }
 
   const dealMatch = block.match(/(?:^|\n)\s*(?:(?:Deal|Final|Sale|Product|Discount|After\s+the\s+discount)\s*)Price\s*[:：\s]+\$?([\d.,]+)/im)
-    || block.match(/\$?(\d{1,4}(?:\.\d{2})?)(?:\s*[-–]\s*\$?\d+(?:\.\d{2})?)?\s*\(Reg\.?\s*\$?/i);
+    || block.match(/(?<![\d.,])\$?(\d{1,4}(?:\.\d{1,2})?)(?:\s*[-–~]\s*\$?\d+(?:\.\d{1,2})?)?\s*\(Reg\.?\s*\$?/i);
   const dealPrice = dealMatch?.[1] ? `$${dealMatch[1].replace(/,/g, '')}` : null;
 
   const originalMatch = block.match(/(?:^|\n)\s*(?:Original\s*Price|Price\s+before\s+discount|Reg\.?\s*Price|Was|Regular\s*Price|List\s*Price)\s*[:：\s]+\$?([\d.,]+)/im)
